@@ -12,7 +12,7 @@
   }
 })(typeof globalThis !== 'undefined' ? globalThis : window, function (Utils, StyleParser) {
   const { round, boxesMatch, boxesOverlap, unionBox, shortHash, namespaceSvgIds } = Utils;
-  const { resolveFillPaint, parseCornerRadius, parseCssFilterString, extractFullStyle, queryDefByUrl, parseSvgFilterDef } = StyleParser;
+  const { resolveFillPaint, parseCornerRadius, parseCssFilterString, extractFullStyle, queryDefByUrl, parseSvgFilterDef, applyOpacityToPaint } = StyleParser;
 
   const IGNORE_TAGS = new Set([
     'defs', 'clippath', 'mask', 'pattern', 'symbol', 'style',
@@ -55,6 +55,92 @@
       height: round(maxY - minY, 2)
     };
   }
+  function getSubpathBounds(sub) {
+    if (!sub || !sub.startsWith('M')) return null;
+    if (/[mlhvcsqta]/.test(sub)) return null;
+    const tokens = sub.match(/[MLHVCSQTAZ]|[-+]?(?:\d*\.\d+|\d+\.?)(?:[eE][-+]?\d+)?/g);
+    if (!tokens || tokens.length < 4) return null;
+    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    let pts = 0;
+    const record = (x, y) => {
+      if (!Number.isFinite(x) || !Number.isFinite(y)) return;
+      if (x < minX) minX = x;
+      if (y < minY) minY = y;
+      if (x > maxX) maxX = x;
+      if (y > maxY) maxY = y;
+      pts++;
+    };
+    let i = 0;
+    let cmd = '';
+    while (i < tokens.length) {
+      if (/^[MLHVCSQTAZ]$/.test(tokens[i])) {
+        cmd = tokens[i++];
+        if (cmd === 'Z') continue;
+      }
+      if (cmd === 'H' && i < tokens.length) {
+        const x = parseFloat(tokens[i++]);
+        if (Number.isFinite(x)) {
+          if (x < minX) minX = x;
+          if (x > maxX) maxX = x;
+          pts++;
+        }
+      } else if (cmd === 'V' && i < tokens.length) {
+        const y = parseFloat(tokens[i++]);
+        if (Number.isFinite(y)) {
+          if (y < minY) minY = y;
+          if (y > maxY) maxY = y;
+          pts++;
+        }
+      } else if (cmd === 'A' && i + 6 < tokens.length) {
+        i += 5;
+        record(parseFloat(tokens[i++]), parseFloat(tokens[i++]));
+      } else if (i + 1 < tokens.length) {
+        record(parseFloat(tokens[i++]), parseFloat(tokens[i++]));
+      } else {
+        break;
+      }
+    }
+    if (pts < 4 || !Number.isFinite(minX) || !Number.isFinite(minY)) return null;
+    return { minX, minY, maxX, maxY };
+  }
+
+  function detectEvenOddBorderRing(el, cs, box, fillPaint) {
+    if (!fillPaint) return null;
+    if (el.tagName.toLowerCase() !== 'path') return null;
+    if (box.width <= 24 && box.height <= 20) return null;
+    const fillRule = (el.getAttribute('fill-rule') || (cs && cs.fillRule) || '').toLowerCase();
+    if (fillRule !== 'evenodd') return null;
+
+    const d = (el.getAttribute('d') || '').trim();
+    if (!d) return null;
+    const subpaths = d.split(/(?=[Mm])/).map(s => s.trim()).filter(Boolean);
+    if (subpaths.length !== 2) return null;
+    if (!subpaths[0].startsWith('M') || !subpaths[1].startsWith('M')) return null;
+
+    const b0 = getSubpathBounds(subpaths[0]);
+    const b1 = getSubpathBounds(subpaths[1]);
+    if (!b0 || !b1) return null;
+
+    const area0 = (b0.maxX - b0.minX) * (b0.maxY - b0.minY);
+    const area1 = (b1.maxX - b1.minX) * (b1.maxY - b1.minY);
+    const outer = area0 >= area1 ? b0 : b1;
+    const inner = area0 >= area1 ? b1 : b0;
+
+    const inL = inner.minX - outer.minX;
+    const inT = inner.minY - outer.minY;
+    const inR = outer.maxX - inner.maxX;
+    const inB = outer.maxY - inner.maxY;
+    const minIn = Math.min(inL, inT, inR, inB);
+    const maxIn = Math.max(inL, inT, inR, inB);
+    if (minIn < 0.5 || maxIn > 8 || (maxIn - minIn) > 3) return null;
+
+    return {
+      width: round((inL + inT + inR + inB) / 4, 2),
+      style: 'solid',
+      paint: fillPaint
+    };
+  }
+
   function isOutlinedTextPath(d, box) {
     if (!d || box.height < 7 || box.height > 54) return false;
     const mCount = (d.match(/[Mm]/g) || []).length;
@@ -93,8 +179,12 @@
     const clone = el.cloneNode(true);
     clone.removeAttribute('clip-path');
     clone.querySelectorAll('[clip-path]').forEach(c => c.removeAttribute('clip-path'));
-    if (inheritedOpacity < 0.995 && !clone.getAttribute('opacity')) {
-      clone.setAttribute('opacity', String(round(inheritedOpacity, 3)));
+    if (inheritedOpacity < 0.995) {
+      const ownOp = parseFloat(clone.getAttribute('opacity') ?? '1');
+      const nextOp = (Number.isFinite(ownOp) ? ownOp : 1) * inheritedOpacity;
+      if (nextOp < 0.995) {
+        clone.setAttribute('opacity', String(round(nextOp, 3)));
+      }
     }
     try {
       if (typeof rootSvg.getScreenCTM === 'function' && typeof el.getScreenCTM === 'function') {
@@ -306,7 +396,54 @@
 
     let textIdx = 1, iconIdx = 1, imgIdx = 1, boxIdx = 1, divIdx = 1;
 
+    function getBBoxTransformed(el) {
+      if (typeof el.getBBox !== 'function' || typeof rootSvg.getScreenCTM !== 'function' || typeof el.getScreenCTM !== 'function') {
+        return null;
+      }
+      try {
+        const bbox = el.getBBox();
+        const rootCtm = rootSvg.getScreenCTM();
+        const elCtm = el.getScreenCTM();
+        if (!bbox || !rootCtm || !elCtm || (bbox.width === 0 && bbox.height === 0)) return null;
+        const m = rootCtm.inverse().multiply(elCtm);
+        const pts = [
+          { x: bbox.x, y: bbox.y },
+          { x: bbox.x + bbox.width, y: bbox.y },
+          { x: bbox.x, y: bbox.y + bbox.height },
+          { x: bbox.x + bbox.width, y: bbox.y + bbox.height }
+        ].map(p => ({
+          x: m.a * p.x + m.c * p.y + m.e,
+          y: m.b * p.x + m.d * p.y + m.f
+        }));
+        const minX = Math.min(...pts.map(p => p.x));
+        const minY = Math.min(...pts.map(p => p.y));
+        const maxX = Math.max(...pts.map(p => p.x));
+        const maxY = Math.max(...pts.map(p => p.y));
+        return { x: minX, y: minY, width: maxX - minX, height: maxY - minY };
+      } catch (_) {
+        return null;
+      }
+    }
+
+    const SHAPE_TAGS = new Set(['rect', 'path', 'circle', 'ellipse', 'line', 'polygon', 'polyline']);
+
+    function hasSvgFilterInChain(el) {
+      let cur = el;
+      while (cur && cur !== rootSvg) {
+        if (cur.getAttribute && cur.getAttribute('filter')) return true;
+        cur = cur.parentNode;
+      }
+      return false;
+    }
+
     function getBox(el) {
+      const t = el.tagName ? el.tagName.toLowerCase() : '';
+      if (SHAPE_TAGS.has(t) && hasSvgFilterInChain(el)) {
+        const gb = getBBoxTransformed(el);
+        if (gb) {
+          return { x: round(gb.x), y: round(gb.y), width: round(gb.width), height: round(gb.height) };
+        }
+      }
       const r = el.getBoundingClientRect();
       return {
         x: round(r.left - rootRect.left),
@@ -317,6 +454,13 @@
     }
 
     function getRawBox(el) {
+      const t = el.tagName ? el.tagName.toLowerCase() : '';
+      if (SHAPE_TAGS.has(t) && hasSvgFilterInChain(el)) {
+        const gb = getBBoxTransformed(el);
+        if (gb) {
+          return { x: round(gb.x, 2), y: round(gb.y, 2), width: round(gb.width, 2), height: round(gb.height, 2) };
+        }
+      }
       const r = el.getBoundingClientRect();
       return {
         x: round(r.left - rootRect.left, 2),
@@ -372,7 +516,12 @@
           const d = p.getAttribute('d') || '';
           if (isOutlinedTextPath(d, pBox)) {
             const id = `T${textIdx++}`;
-            const fill = resolveFillPaint(p, pCs, rootSvg, assets, pBox) || { type: 'solid', color: { value: '#FFFFFF' } };
+            const pOwnOp = parseFloat(p.getAttribute('opacity') ?? pCs.opacity ?? '1');
+            const pEffOp = (Number.isFinite(pOwnOp) ? pOwnOp : 1) * inheritedCtx.opacity;
+            let fill = resolveFillPaint(p, pCs, rootSvg, assets, pBox) || { type: 'solid', color: { value: '#FFFFFF' } };
+            if (pEffOp < 0.995) {
+              fill = applyOpacityToPaint(fill, pEffOp) || fill;
+            }
             const estFs = estimateOutlinedFontSize(pBox, d);
             const glyphXml = serializeSvgFragment(p, rootSvg, inheritedCtx.opacity);
             const glyphAssetId = registerSvgAsset(assets, glyphXml, pRawBox, rootSvg);
@@ -461,6 +610,20 @@
       if (tag === 'text') {
         const textData = extractTextWithTspans(el, cs, rootSvg, assets, inheritedCtx);
         if (!textData) return;
+        const ownOp = parseFloat(el.getAttribute('opacity') ?? cs.opacity ?? '1');
+        const effOp = (Number.isFinite(ownOp) ? ownOp : 1) * inheritedCtx.opacity;
+        if (effOp < 0.995) {
+          if (textData.style?.fill) {
+            textData.style.fill = applyOpacityToPaint(textData.style.fill, effOp) || textData.style.fill;
+          }
+          if (Array.isArray(textData.spans)) {
+            textData.spans.forEach(sp => {
+              if (sp.styleOverride?.fill) {
+                sp.styleOverride.fill = applyOpacityToPaint(sp.styleOverride.fill, effOp) || sp.styleOverride.fill;
+              }
+            });
+          }
+        }
         const id = `T${textIdx++}`;
         recordRaw(id, el, box, { kind: 'native_text', content: textData.content, groupId: inheritedCtx.groupId });
         flatItems.push({
@@ -470,7 +633,6 @@
           needsOcr: false,
           boundingBox: box,
           text: textData,
-          style: inheritedCtx.opacity < 0.995 ? { opacity: round(inheritedCtx.opacity, 3) } : undefined,
           _rawIds: [id],
           _groupId: inheritedCtx.groupId,
           unparsedEffects: []
@@ -491,7 +653,7 @@
             intrinsicSize: { width: box.width, height: box.height }
           };
         }
-        const { style, unparsedEffects } = extractFullStyle(el, cs, rootSvg, assets, { ...inheritedCtx, targetBox: box });
+        const { style, unparsedEffects } = extractFullStyle(el, cs, rootSvg, assets, { ...inheritedCtx, targetBox: box, bakeOpacity: false });
         recordRaw(id, el, box, { kind: 'image', assetId });
         flatItems.push({
           id,
@@ -584,6 +746,24 @@
           unparsedEffects
         });
         return;
+      }
+
+      // 7.5. Evenodd concentric hollow ring <path> -> merge as Box border shell
+      if (tag === 'path' && hasFill && !hasBorder) {
+        const ringSide = detectEvenOddBorderRing(el, cs, box, style.fills[0]);
+        if (ringSide) {
+          const rawId = `#stroke_${borderShells.length + 1}`;
+          const cr = parseCornerRadius(el, box);
+          borderShells.push({
+            rawId,
+            box,
+            border: { align: 'inside', all: ringSide },
+            borderRadius: cr,
+            name: layerName
+          });
+          recordRaw(rawId, el, box, { kind: 'border_shell' });
+          return;
+        }
       }
 
       // 8. Large filled <path> -> Box card

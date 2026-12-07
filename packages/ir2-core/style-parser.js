@@ -11,7 +11,35 @@
     root.IR2.StyleParser = api;
   }
 })(typeof globalThis !== 'undefined' ? globalThis : window, function (Utils) {
-  const { normalizeColor, round, shortHash } = Utils;
+  const { normalizeColor, parseColorRgba, clamp, round, shortHash } = Utils;
+
+  function normalizeStopColor(rawColor, stopOp = 1) {
+    const raw = rawColor || '#000000';
+    const op = Number.isFinite(stopOp) ? stopOp : 1;
+    const rgba = parseColorRgba(raw);
+    if (rgba) {
+      const effA = clamp(rgba.a * op, 0, 1);
+      if (effA <= 0.005) {
+        return `rgba(${rgba.r}, ${rgba.g}, ${rgba.b}, 0)`;
+      }
+      return normalizeColor(raw, op) || `rgba(${rgba.r}, ${rgba.g}, ${rgba.b}, ${round(effA, 3)})`;
+    }
+    return normalizeColor(raw, op) || '#000000';
+  }
+
+  function applyOpacityToPaint(paint, opacity = 1) {
+    if (!paint || !Number.isFinite(opacity) || opacity >= 0.995) return paint;
+    if (opacity <= 0.005) return null;
+    if (paint.type === 'solid') {
+      const nextColor = normalizeColor(paint.color?.value, opacity);
+      if (!nextColor) return null;
+      return { ...paint, color: { value: nextColor } };
+    }
+    if (paint.type === 'linearGradient' || paint.type === 'radialGradient' || paint.type === 'image') {
+      return { ...paint, opacity: round((paint.opacity ?? 1) * opacity, 3) };
+    }
+    return paint;
+  }
 
   const SUPPORTED_BLEND_MODES = new Set([
     'normal', 'multiply', 'screen', 'overlay', 'darken', 'lighten',
@@ -124,10 +152,11 @@
     angle = angle % 360;
 
     const stops = Array.from(gradEl.querySelectorAll('stop')).map(stop => {
-      const stopColor = stop.getAttribute('stop-color') || '#000000';
-      const stopOp = parseFloat(stop.getAttribute('stop-opacity') ?? '1');
+      const stopColor = stop.getAttribute('stop-color') || (stop.style && stop.style.stopColor) || '#000000';
+      const rawStopOp = stop.getAttribute('stop-opacity') ?? (stop.style && stop.style.stopOpacity !== '' ? stop.style.stopOpacity : null) ?? '1';
+      const stopOp = parseFloat(rawStopOp);
       return {
-        color: { value: normalizeColor(stopColor, stopOp) || '#000000' },
+        color: { value: normalizeStopColor(stopColor, stopOp) },
         position: parseStopOffset(stop.getAttribute('offset'))
       };
     });
@@ -166,10 +195,11 @@
     }
 
     const stops = Array.from(gradEl.querySelectorAll('stop')).map(stop => {
-      const stopColor = stop.getAttribute('stop-color') || '#000000';
-      const stopOp = parseFloat(stop.getAttribute('stop-opacity') ?? '1');
+      const stopColor = stop.getAttribute('stop-color') || (stop.style && stop.style.stopColor) || '#000000';
+      const rawStopOp = stop.getAttribute('stop-opacity') ?? (stop.style && stop.style.stopOpacity !== '' ? stop.style.stopOpacity : null) ?? '1';
+      const stopOp = parseFloat(rawStopOp);
       return {
-        color: { value: normalizeColor(stopColor, stopOp) || '#000000' },
+        color: { value: normalizeStopColor(stopColor, stopOp) },
         position: parseStopOffset(stop.getAttribute('offset'))
       };
     });
@@ -313,9 +343,9 @@
         const sy = parseFloat(mStart[2]);
         const cmd = mStart[3].toUpperCase();
         let val = 0;
-        if (cmd === 'C' && Math.abs(sx - bx) <= 2) {
+        if (cmd === 'C' && Math.abs(sx - bx) <= 6) {
           val = sy - by;
-        } else if ((cmd === 'L' || cmd === 'H') && Math.abs(sy - by) <= 2) {
+        } else if ((cmd === 'L' || cmd === 'H') && Math.abs(sy - by) <= 6) {
           val = sx - bx;
         }
         if (val > 0 && val <= 120) {
@@ -455,8 +485,24 @@
     const ownOpacity = parseFloat(el.getAttribute('opacity') ?? (cs && cs.opacity) ?? '1');
     const inheritedOpacity = inheritedCtx.opacity ?? 1;
     const combinedOpacity = (Number.isFinite(ownOpacity) ? ownOpacity : 1) * inheritedOpacity;
+    const bakeOpacity = inheritedCtx.bakeOpacity !== false;
     if (combinedOpacity < 0.995) {
-      style.opacity = round(combinedOpacity, 3);
+      if (bakeOpacity) {
+        if (style.fills) {
+          style.fills = style.fills.map(f => applyOpacityToPaint(f, combinedOpacity)).filter(Boolean);
+          if (style.fills.length === 0) delete style.fills;
+        }
+        if (style.border && style.border.all && style.border.all.paint) {
+          const nextBorderPaint = applyOpacityToPaint(style.border.all.paint, combinedOpacity);
+          if (nextBorderPaint) {
+            style.border.all.paint = nextBorderPaint;
+          } else {
+            delete style.border;
+          }
+        }
+      } else {
+        style.opacity = round(combinedOpacity, 3);
+      }
     }
 
     const ownBlend = ((cs && cs.mixBlendMode) || el.getAttribute('mix-blend-mode') || 'normal').toLowerCase();
@@ -515,6 +561,8 @@
     parseCornerRadius,
     parseCssFilterString,
     parseTransform,
-    extractFullStyle
+    extractFullStyle,
+    applyOpacityToPaint,
+    normalizeStopColor
   };
 });

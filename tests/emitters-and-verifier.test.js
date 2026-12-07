@@ -138,6 +138,36 @@ test('HtmlEmitter outputs gradient border, flex fill/weight, data-ir-id and inte
   assert.match(html, /__IR2_SET_STATE__/);
 });
 
+test('HtmlEmitter wraps solid layers in linear-gradient for multi-layer fills', () => {
+  const multiFillIr = {
+    schemaVersion: '2.2.0',
+    meta: { viewport: { width: 200, height: 80 }, baseUnit: 'px' },
+    assets: {},
+    root: {
+      id: 'multi_box',
+      type: 'Box',
+      layout: { boundingBox: { x: 0, y: 0, width: 200, height: 80 }, width: { mode: 'fixed', value: 200 }, height: { mode: 'fixed', value: 80 } },
+      style: {
+        fills: [
+          { type: 'solid', color: { value: '#1E2538' } },
+          {
+            type: 'linearGradient',
+            angle: 180,
+            stops: [
+              { color: { value: 'rgba(56, 189, 248, 0.25)' }, position: 0 },
+              { color: { value: 'rgba(56, 189, 248, 0)' }, position: 1 }
+            ]
+          }
+        ]
+      },
+      meta: { renderMode: 'native' }
+    }
+  };
+
+  const html = HtmlEmitter.emitHtmlDocument(multiFillIr);
+  assert.match(html, /background:linear-gradient\(180deg[^"]+\),\s*linear-gradient\(#1E2538,\s*#1E2538\)/);
+});
+
 test('HtmlEmitter renders lossless fallbackGlyphAssetId SVG and VlmBridge transitions it to native text on patch', () => {
   const VlmBridge = require('../packages/ir2-core/vlm-bridge');
   const glyphIr = {

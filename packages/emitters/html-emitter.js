@@ -33,10 +33,13 @@
 .ir2-hidden { display: none !important; }
 `.trim();
 
-  function paintToCssBackground(paint, assets) {
+  function paintToCssBackground(paint, assets, asImageLayer = false) {
     if (!paint) return '';
     const op = paint.opacity ?? 1;
-    if (paint.type === 'solid') return normalizeColor(paint.color.value, op) || 'transparent';
+    if (paint.type === 'solid') {
+      const c = normalizeColor(paint.color.value, op) || 'transparent';
+      return asImageLayer ? `linear-gradient(${c}, ${c})` : c;
+    }
     if (paint.type === 'linearGradient') {
       const stops = (paint.stops || []).map(s => `${normalizeColor(s.color.value, op) || s.color.value} ${Math.round(s.position * 100)}%`);
       return `linear-gradient(${paint.angle}deg, ${stops.join(', ')})`;
@@ -167,9 +170,12 @@
     if (st) {
       if (Array.isArray(st.fills) && st.fills.length > 0) {
         if (st.fills.length === 1 && st.fills[0].type === 'solid') {
-          styles.backgroundColor = paintToCssBackground(st.fills[0], assets);
+          styles.backgroundColor = paintToCssBackground(st.fills[0], assets, false);
+        } else if (st.fills.length === 1) {
+          const bg = paintToCssBackground(st.fills[0], assets, false);
+          if (bg) styles.background = bg;
         } else {
-          const layers = [...st.fills].reverse().map(f => paintToCssBackground(f, assets)).filter(Boolean);
+          const layers = [...st.fills].reverse().map(f => paintToCssBackground(f, assets, true)).filter(Boolean);
           if (layers.length) styles.background = layers.join(', ');
         }
       }
@@ -178,7 +184,8 @@
         if (st.border.all) {
           const b = st.border.all;
           if (b.paint?.type === 'solid') {
-            styles.border = `${b.width}px ${b.style || 'solid'} ${b.paint.color.value}`;
+            const bc = normalizeColor(b.paint.color.value, b.paint.opacity ?? 1) || b.paint.color.value;
+            styles.border = `${b.width}px ${b.style || 'solid'} ${bc}`;
           } else if (b.paint?.type === 'linearGradient') {
             classes.push('ir2-grad-border');
             styles['--ir2-gb-w'] = `${b.width}px`;
@@ -188,8 +195,9 @@
           for (const side of ['top', 'right', 'bottom', 'left']) {
             const b = st.border[side];
             if (b && b.paint?.type === 'solid') {
+              const bc = normalizeColor(b.paint.color.value, b.paint.opacity ?? 1) || b.paint.color.value;
               const cap = side.charAt(0).toUpperCase() + side.slice(1);
-              styles[`border${cap}`] = `${b.width}px ${b.style || 'solid'} ${b.paint.color.value}`;
+              styles[`border${cap}`] = `${b.width}px ${b.style || 'solid'} ${bc}`;
             }
           }
         }
@@ -308,7 +316,10 @@
       }
 
       if (L.padding) {
-        styles.padding = `${L.padding.top}px ${L.padding.right}px ${L.padding.bottom}px ${L.padding.left}px`;
+        const gradBw = st?.border?.all?.paint?.type === 'linearGradient'
+          ? Math.max(0, Math.round(st.border.all.width || 0))
+          : 0;
+        styles.padding = `${L.padding.top + gradBw}px ${L.padding.right + gradBw}px ${L.padding.bottom + gradBw}px ${L.padding.left + gradBw}px`;
       }
       if (L.margin) {
         styles.margin = `${L.margin.top || 0}px ${L.margin.right || 0}px ${L.margin.bottom || 0}px ${L.margin.left || 0}px`;
@@ -369,7 +380,7 @@
       : (ts.maxLines === 1 ? '1.15' : '1.25');
 
     if (ts.fill?.type === 'solid') {
-      css.color = ts.fill.color.value;
+      css.color = normalizeColor(ts.fill.color.value, ts.fill.opacity ?? 1) || ts.fill.color.value;
     } else if (ts.fill?.type === 'linearGradient') {
       css.background = paintToCssBackground(ts.fill, assets);
       css.webkitBackgroundClip = 'text';

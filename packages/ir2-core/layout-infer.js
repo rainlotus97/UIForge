@@ -372,21 +372,24 @@
     );
   }
 
-  function buildRowFromNodes(nodes, parentWidth = 0) {
+  function buildRowFromNodes(nodes, parentWidth = 0, allowSplit = true) {
     if (nodes.length === 1) return nodes[0];
     const sorted = [...nodes].sort((a, b) => a.layout.boundingBox.x - b.layout.boundingBox.x);
     const boxes = sorted.map(n => n.layout.boundingBox);
     const gaps = computeGaps(boxes, 'x', 'width');
+    const rowBox = unionBox(boxes);
+    const isEdgeToEdge = parentWidth > 0 && rowBox.width >= parentWidth * 0.85;
 
-    if (sorted.length >= 3) {
-      const maxGap = Math.max(...gaps);
-      const minGap = Math.min(...gaps);
-      if (maxGap > Math.max(36, minGap * 2.5)) {
+    if (allowSplit && sorted.length >= 3 && isEdgeToEdge) {
+      const sortedGaps = [...gaps].sort((a, b) => b - a);
+      const maxGap = sortedGaps[0];
+      const secondMaxGap = sortedGaps[1] ?? 0;
+      if (maxGap >= parentWidth * 0.28 && maxGap >= Math.max(24, secondMaxGap * 3)) {
         const splitIdx = gaps.indexOf(maxGap);
         const leftPart = sorted.slice(0, splitIdx + 1);
         const rightPart = sorted.slice(splitIdx + 1);
-        const leftNode = buildRowFromNodes(leftPart);
-        const rightNode = buildRowFromNodes(rightPart);
+        const leftNode = buildRowFromNodes(leftPart, 0, false);
+        const rightNode = buildRowFromNodes(rightPart, 0, false);
         leftNode.layout.flexShrink = 1;
         leftNode.layout.minWidth = { mode: 'fixed', value: 0 };
         const align = inferRowCrossAlign([leftNode, rightNode]);
@@ -396,6 +399,7 @@
           [leftNode, rightNode],
           {
             width: { mode: 'fill' },
+            maxWidth: { mode: 'percent', value: 100 },
             justifyContent: 'space-between',
             alignItems: align,
             gap: 12
@@ -404,9 +408,7 @@
       }
     }
 
-    const rowBox = unionBox(boxes);
-    const isEdgeToEdge = parentWidth > 0 && rowBox.width >= parentWidth * 0.85;
-    const isSpaceBetween = sorted.length === 2 && isEdgeToEdge && gaps[0] >= 16;
+    const isSpaceBetween = allowSplit && sorted.length === 2 && isEdgeToEdge && gaps[0] >= 16;
     let alignItems = inferRowCrossAlign(sorted);
 
     // Coordinate conservation: if centering any child drifts its Y by > 3px, switch to 'start' + explicit margin.top
@@ -419,11 +421,11 @@
       if (drifts) alignItems = 'start';
     }
 
-    // If alignItems is 'start' and a child's y differs by > 2px from rowBox.y, preserve vertical offset via margin.top
+    // If alignItems is 'start' and a child's y differs by >= 1px from rowBox.y, preserve vertical offset via margin.top
     if (alignItems === 'start') {
       for (const ch of sorted) {
         const dy = round(ch.layout.boundingBox.y - rowBox.y);
-        if (dy > 2) {
+        if (dy >= 1) {
           ch.layout.margin = { ...(ch.layout.margin || { top: 0, right: 0, bottom: 0, left: 0 }), top: dy };
         }
       }
@@ -598,7 +600,7 @@
     }
 
     const avgShare = 1 / colCount;
-    const isNearEqual = colShares.every(s => Math.abs(s - avgShare) <= 0.035);
+    const isNearEqual = colShares.every(s => Math.abs(s - avgShare) <= 0.02);
     const templateColumns = isNearEqual
       ? Array.from({ length: colCount }, () => '1fr')
       : colShares.map(s => `${Math.max(15, round(s * 100))}fr`);
@@ -919,7 +921,12 @@
         const band = yBands[i];
         if (band.length === 1) {
           const single = band[0];
-          if (single.type === 'Divider' || single.type === 'Box' || single.type === 'Column' || single.type === 'Row' || single.type === 'Grid') {
+          const canFillInCol = single.type === 'Divider' || (
+            node.layout.width?.mode !== 'hug' &&
+            single.layout.responsive?.policy !== 'fixed' &&
+            (single.type === 'Box' || single.type === 'Column' || single.type === 'Row' || single.type === 'Grid')
+          );
+          if (canFillInCol) {
             const threshold = single.type === 'Row' ? pBox.width * 0.85 : pBox.width * 0.78;
             if (single.layout.boundingBox.width >= threshold) {
               single.layout.width = { mode: 'fill' };
@@ -1009,12 +1016,48 @@
       const rowNodes = xBands.map(band =>
         band.length === 1 ? band[0] : inferLayoutTree(makeVirtualContainer(`col_${virtualCounter++}`, 'Box', band), false)
       );
-      const rowBuilt = buildRowFromNodes(rowNodes, pBox.width);
+      let rowBuilt = buildRowFromNodes(rowNodes, pBox.width, true);
+      const pad = computePaddingInsets(pBox, workChildren, pBorderW);
+
+      // Compile-time 1:1 coordinate conservation check for Row layout
+      const bw = Math.max(0, round(pBorderW));
+      const padL = pad?.left || 0;
+      const padR = pad?.right || 0;
+      let simDrifted = false;
+      if (rowBuilt.layout.justifyContent === 'space-between' && rowBuilt.children.length === 2) {
+        const [c0, c1] = rowBuilt.children;
+        const pred0X = pBox.x + bw + padL + (c0.layout.margin?.left || 0);
+        const pred1X = pBox.x + pBox.width - bw - padR - (c1.layout.margin?.right || 0) - c1.layout.boundingBox.width;
+        if (Math.abs(pred0X - c0.layout.boundingBox.x) > 3 || Math.abs(pred1X - c1.layout.boundingBox.x) > 3) {
+          simDrifted = true;
+        }
+      }
+      if (simDrifted) {
+        // Clear any leftover margins from the rejected split and rebuild as flat heterogeneous Row
+        const cleanNodes = xBands.map(band => {
+          if (band.length === 1) {
+            if (band[0].layout.margin) { delete band[0].layout.margin.left; delete band[0].layout.margin.right; }
+            return band[0];
+          }
+          return inferLayoutTree(makeVirtualContainer(`col_${virtualCounter++}`, 'Box', band), false);
+        });
+        rowBuilt = buildRowFromNodes(cleanNodes, 0, false);
+      }
+
+      if (rowBuilt.layout.justifyContent !== 'space-between' && rowBuilt.children.length >= 3) {
+        for (const ch of rowBuilt.children) {
+          if (ch.type === 'Column' && ch.layout.width?.mode === 'hug' && ch.layout.boundingBox.width <= 160) {
+            ch.layout.minWidth = { mode: 'fixed', value: ch.layout.boundingBox.width };
+          }
+        }
+      }
+
       node.type = 'Row';
-      node.layout.padding = computePaddingInsets(pBox, workChildren, pBorderW);
+      node.layout.padding = pad;
       node.layout.alignItems = rowBuilt.layout.alignItems;
       if (rowBuilt.layout.justifyContent) node.layout.justifyContent = rowBuilt.layout.justifyContent;
       if (rowBuilt.layout.gap !== undefined) node.layout.gap = rowBuilt.layout.gap;
+      node.layout.maxWidth = { mode: 'percent', value: 100 };
 
       overlays.forEach((ov, idx) => applyFloatingAnchor(ov, pBox, 10 + idx));
       if (overlays.length > 0) node.layout.position = 'relative';

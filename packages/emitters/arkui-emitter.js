@@ -10,7 +10,7 @@
     root.IR2.ArkUiEmitter = api;
   }
 })(typeof globalThis !== 'undefined' ? globalThis : window, function (Utils) {
-  const { round } = Utils;
+  const { round, normalizeColor } = Utils;
 
   function safeVarName(str) {
     return 'state_' + String(str || 'flag').replace(/[^a-zA-Z0-9_]/g, '_');
@@ -135,10 +135,15 @@
       // Background / LinearGradient
       if (Array.isArray(st.fills) && st.fills.length > 0) {
         const topFill = st.fills[0];
+        const fillOp = topFill.opacity ?? 1;
         if (topFill.type === 'solid') {
-          mods.push(`.backgroundColor(${arkColor(topFill.color.value)})`);
+          const c = normalizeColor(topFill.color.value, fillOp) || topFill.color.value;
+          mods.push(`.backgroundColor(${arkColor(c)})`);
         } else if (topFill.type === 'linearGradient') {
-          const colors = (topFill.stops || []).map(s => `[${arkColor(s.color.value)}, ${s.position}]`).join(', ');
+          const colors = (topFill.stops || []).map(s => {
+            const c = normalizeColor(s.color.value, fillOp) || s.color.value;
+            return `[${arkColor(c)}, ${s.position}]`;
+          }).join(', ');
           mods.push(`.linearGradient({ angle: ${topFill.angle || 0}, colors: [${colors}] })`);
         }
       }

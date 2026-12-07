@@ -1,0 +1,64 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="820" height="74" viewBox="0 0 820 74" fill="none">
+  <defs>
+    <filter id="bar_shadow" x="-20" y="-20" width="860" height="120" filterUnits="userSpaceOnUse" color-interpolation-filters="sRGB">
+      <feDropShadow dx="0" dy="4" stdDeviation="6" flood-color="#000000" flood-opacity="0.35"/>
+    </filter>
+    <linearGradient id="barSurface" x1="0" y1="0" x2="820" y2="74" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1E2538" stop-opacity="0.96"/>
+      <stop offset="100%" stop-color="#0E121D" stop-opacity="0.96"/>
+    </linearGradient>
+    <linearGradient id="barBorderGrad" x1="0" y1="0" x2="820" y2="74" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#94A3B8" stop-opacity="0.45"/>
+      <stop offset="50%" stop-color="#475569" stop-opacity="0.25"/>
+      <stop offset="100%" stop-color="#94A3B8" stop-opacity="0.35"/>
+    </linearGradient>
+  </defs>
+
+  <g id="status_bar_wrap" filter="url(#bar_shadow)">
+    <path id="bar_bg" d="M0 14C0 6.26801 6.26801 0 14 0H806C813.732 0 820 6.26801 820 14V60C820 67.732 813.732 74 806 74H14C6.26801 74 0 67.732 0 60V14Z" fill="url(#barSurface)"/>
+    <path id="bar_border_ring" fill-rule="evenodd" d="M14 0H806C813.732 0 820 6.26801 820 14V60C820 67.732 813.732 74 806 74H14C6.26801 74 0 67.732 0 60V14C0 6.26801 6.26801 0 14 0ZM14 1.5C7.09644 1.5 1.5 7.09644 1.5 14V60C1.5 66.9036 7.09644 72.5 14 72.5H806C812.904 72.5 818.5 66.9036 818.5 60V14C818.5 7.09644 812.904 1.5 806 1.5H14Z" fill="url(#barBorderGrad)"/>
+
+    <!-- Shield Icon Box -->
+    <g id="shield_slot">
+      <rect id="shield_box" x="16" y="15" width="44" height="44" rx="10" fill="#172033" stroke="#334155" stroke-width="1"/>
+      <g id="icon_shield">
+        <path d="M38 24L48 28V36C48 42.5 43.8 48.2 38 50C32.2 48.2 28 42.5 28 36V28L38 24Z" fill="#16A34A" fill-opacity="0.22" stroke="#22C55E" stroke-width="1.8" stroke-linejoin="round"/>
+        <path d="M34 36.5L37 39.5L42.5 34" stroke="#22C55E" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+      </g>
+    </g>
+
+    <!-- Mode Column inside <g opacity> -->
+    <g id="mode_col" opacity="0.95">
+      <text id="mode_label" x="78" y="30" fill="#94A3B8" font-family="sans-serif" font-size="12" font-weight="400">当前行驶模式</text>
+      <text id="mode_value" x="78" y="53" fill="#F8FAFC" font-family="sans-serif" font-size="16" font-weight="600">本地自主航行</text>
+    </g>
+
+    <line id="bar_div_1" x1="210" y1="15" x2="210" y2="59" stroke="#334155" stroke-width="1"/>
+
+    <!-- Dual Arrow Icons -->
+    <g id="icon_arrow_left">
+      <path d="M242 54V33L236 27M242 33L248 27M242 22L236 28H248Z" stroke="#2563EB" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+    </g>
+    <g id="icon_arrow_right" opacity="0.35">
+      <path d="M276 54V33L282 27M276 33L270 27M276 22L270 28H282Z" stroke="#3B82F6" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+    </g>
+
+    <!-- Rudder Angle -->
+    <text id="rudder_text" x="322" y="42" fill="#E2E8F0" font-family="sans-serif" font-size="15" font-weight="500">左舵 2°</text>
+
+    <!-- Propeller RPM 2-Line Column -->
+    <text id="prop_label" x="415" y="31" fill="#E2E8F0" font-family="sans-serif" font-size="14" font-weight="400">左螺旋桨转速：</text>
+    <text id="prop_value" x="415" y="53" fill="#F8FAFC" font-family="sans-serif" font-size="15" font-weight="600">1000rpm</text>
+
+    <line id="bar_div_2" x1="564" y1="15" x2="564" y2="59" stroke="#334155" stroke-width="1"/>
+
+    <!-- Ready Status Section -->
+    <text id="status_section_lbl" x="586" y="31" fill="#94A3B8" font-family="sans-serif" font-size="13">就绪状态</text>
+
+    <circle id="dot_auto" cx="696" cy="25" r="4.5" stroke="#22C55E" stroke-width="2" fill="#0E121D"/>
+    <text id="lbl_auto" x="708" y="30" fill="#E2E8F0" font-family="sans-serif" font-size="13">自主航行</text>
+
+    <circle id="dot_remote" cx="696" cy="50" r="4.5" stroke="#EF4444" stroke-width="2" fill="#0E121D"/>
+    <text id="lbl_remote" x="708" y="55" fill="#E2E8F0" font-family="sans-serif" font-size="13">远程驾控</text>
+  </g>
+</svg>

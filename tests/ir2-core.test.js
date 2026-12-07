@@ -306,3 +306,114 @@ test('LayoutInfer preserves top-edge conservation on metric icons and avoids dou
   assert.equal(footer.layout.padding.right, 16);
   assert.equal(footer.children[1].layout.margin, undefined);
 });
+
+test('StyleParser preserves zero stop-opacity and bakes opacity for Box without leaking to children', () => {
+  const stops = [
+    makeMockEl('stop', { offset: '0%', 'stop-color': '#38BDF8', 'stop-opacity': '0.8' }),
+    makeMockEl('stop', { offset: '100%', 'stop-color': '#38BDF8', 'stop-opacity': '0' })
+  ];
+  const gradEl = makeMockEl('linearGradient', { x1: '0', y1: '0', x2: '1', y2: '0' }, stops);
+  const paint = StyleParser.parseLinearGradient(gradEl, 1, { x: 0, y: 0, width: 100, height: 20 });
+  assert.equal(paint.stops[1].color.value, 'rgba(56, 189, 248, 0)');
+
+  const rectEl = makeMockEl('rect', { x: 0, y: 0, width: 120, height: 40, fill: '#202536', stroke: '#FFFFFF' });
+  const csRect = { fill: '#202536', fillOpacity: '1', stroke: '#FFFFFF', strokeWidth: '1', strokeOpacity: '1', opacity: '0.8' };
+  const boxRes = StyleParser.extractFullStyle(rectEl, csRect, null, {}, { opacity: 0.5, targetBox: { x: 0, y: 0, width: 120, height: 40 } });
+  assert.equal(boxRes.style.opacity, undefined);
+  assert.equal(boxRes.style.fills[0].color.value, 'rgba(32, 37, 54, 0.4)');
+  assert.equal(boxRes.style.border.all.paint.color.value, 'rgba(255, 255, 255, 0.4)');
+
+  const imgEl = makeMockEl('image', { x: 0, y: 0, width: 40, height: 40 });
+  const imgRes = StyleParser.extractFullStyle(imgEl, { opacity: '0.7' }, null, {}, { opacity: 0.5, bakeOpacity: false });
+  assert.equal(imgRes.style.opacity, 0.35);
+});
+
+test('L1Extractor detects evenodd hollow border ring, filter-immune bbox, and bakes <g opacity> into text', () => {
+  const outerD = 'M14 0H806L820 14V60L806 74H14L0 60V14Z';
+  const innerD = 'M14 1.5H806L818.5 14V60L806 72.5H14L1.5 60V14Z';
+  const ringPath = makeMockEl('path', { id: 'ring', 'fill-rule': 'evenodd', d: outerD + innerD, fill: '#94A3B8' }, [], { left: 0, top: 0, width: 820, height: 74 });
+  const bgPath = makeMockEl('path', { id: 'bg', d: outerD, fill: '#1E2538' }, [], { left: 0, top: 0, width: 820, height: 74 });
+  bgPath.getBBox = () => ({ x: 0, y: 0, width: 820, height: 74 });
+  bgPath.getScreenCTM = () => ({ a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 });
+  // Simulate inflated shadow getBoundingClientRect() vs exact getBBox()
+  bgPath.getBoundingClientRect = () => ({ left: -12, top: -8, width: 844, height: 98 });
+
+  const txtEl = makeMockEl('text', { x: 24, y: 28, fill: '#FFFFFF', 'font-size': '14' }, [], { left: 24, top: 16, width: 60, height: 18 }, '状态');
+  const opGroup = makeMockEl('g', { opacity: '0.8' }, [txtEl], { left: 24, top: 16, width: 60, height: 18 });
+  const filterGroup = makeMockEl('g', { filter: 'url(#shadow)' }, [bgPath, ringPath, opGroup], { left: -12, top: -8, width: 844, height: 98 });
+  bgPath.parentNode = filterGroup;
+
+  const rootSvg = {
+    tagName: 'svg',
+    children: [filterGroup],
+    ownerDocument: {
+      defaultView: {
+        getComputedStyle: (el) => ({
+          display: 'block',
+          visibility: 'visible',
+          opacity: el === opGroup ? '0.8' : '1',
+          fill: el.getAttribute('fill') || 'none',
+          fillRule: el.getAttribute('fill-rule') || 'nonzero'
+        }),
+        XMLSerializer: class { serializeToString() { return '<path/>'; } }
+      }
+    },
+    getAttribute(k) { return k === 'width' ? '820' : k === 'height' ? '74' : null; },
+    getBoundingClientRect() { return { left: 0, top: 0, width: 820, height: 74 }; },
+    getScreenCTM() { return { inverse: () => ({ multiply: (m) => m }) }; },
+    querySelectorAll() { return []; },
+    querySelector() { return null; }
+  };
+
+  const scene = L1Extractor.extractL1Scene(rootSvg);
+  const card = scene.flatNodes.find(n => n.type === 'Box');
+  assert.ok(card);
+  assert.deepEqual(card.boundingBox, { x: 0, y: 0, width: 820, height: 74 });
+  assert.ok(card.style.border?.all);
+  assert.equal(card.style.border.all.width, 1.5);
+  assert.equal(card.style.border.all.paint.color.value, '#94A3B8');
+
+  const textNode = scene.flatNodes.find(n => n.type === 'Text');
+  assert.equal(textNode.style, undefined);
+  assert.equal(textNode.text.style.fill.color.value, 'rgba(255, 255, 255, 0.8)');
+});
+
+test('LayoutInfer preserves horizontal multi-section bar as flat Row and simulator prevents drifting space-between', () => {
+  const mockL1 = {
+    viewport: { x: 0, y: 0, width: 820, height: 74 },
+    assets: {
+      ic_s: { id: 'ic_s', kind: 'svg', content: '<svg/>', intrinsicSize: { width: 20, height: 26 } },
+      ic_a: { id: 'ic_a', kind: 'svg', content: '<svg/>', intrinsicSize: { width: 12, height: 32 } }
+    },
+    flatNodes: [
+      { id: 'bar', type: 'Box', boundingBox: { x: 0, y: 0, width: 820, height: 74 }, style: { fills: [{ type: 'solid', color: { value: '#1E2538' } }], border: { align: 'inside', all: { width: 1.5, style: 'solid', paint: { type: 'solid', color: { value: '#64748B' } } } } } },
+      { id: 'shield_box', type: 'Box', boundingBox: { x: 16, y: 15, width: 44, height: 44 }, style: { fills: [{ type: 'solid', color: { value: '#172033' } }] } },
+      { id: 'shield_ic', type: 'Vector', boundingBox: { x: 28, y: 24, width: 20, height: 26 }, media: { assetId: 'ic_s' } },
+      { id: 'mode_lbl', type: 'Text', boundingBox: { x: 78, y: 18, width: 72, height: 14 }, text: { content: '当前行驶模式', style: { fontSize: 12, fill: { type: 'solid', color: { value: '#94A3B8' } } } } },
+      { id: 'mode_val', type: 'Text', boundingBox: { x: 78, y: 39, width: 96, height: 18 }, text: { content: '本地自主航行', style: { fontSize: 16, fill: { type: 'solid', color: { value: '#F8FAFC' } } } } },
+      { id: 'div1', type: 'Divider', boundingBox: { x: 210, y: 15, width: 1, height: 44 }, style: { fills: [{ type: 'solid', color: { value: '#334155' } }] } },
+      { id: 'arr_l', type: 'Vector', boundingBox: { x: 236, y: 22, width: 12, height: 32 }, media: { assetId: 'ic_a' } },
+      { id: 'arr_r', type: 'Vector', boundingBox: { x: 270, y: 22, width: 12, height: 32 }, media: { assetId: 'ic_a' } },
+      { id: 'rudder', type: 'Text', boundingBox: { x: 322, y: 29, width: 52, height: 18 }, text: { content: '左舵 2°', style: { fontSize: 15, fill: { type: 'solid', color: { value: '#E2E8F0' } } } } },
+      { id: 'prop_lbl', type: 'Text', boundingBox: { x: 415, y: 19, width: 98, height: 16 }, text: { content: '左螺旋桨转速：', style: { fontSize: 14, fill: { type: 'solid', color: { value: '#E2E8F0' } } } } },
+      { id: 'prop_val', type: 'Text', boundingBox: { x: 415, y: 40, width: 64, height: 18 }, text: { content: '1000rpm', style: { fontSize: 15, fill: { type: 'solid', color: { value: '#F8FAFC' } } } } },
+      { id: 'div2', type: 'Divider', boundingBox: { x: 564, y: 15, width: 1, height: 44 }, style: { fills: [{ type: 'solid', color: { value: '#334155' } }] } },
+      { id: 'st_lbl', type: 'Text', boundingBox: { x: 586, y: 19, width: 52, height: 16 }, text: { content: '就绪状态', style: { fontSize: 13, fill: { type: 'solid', color: { value: '#94A3B8' } } } } },
+      { id: 'dot_g', type: 'Box', boundingBox: { x: 691, y: 20, width: 9, height: 9 }, style: { fills: [{ type: 'solid', color: { value: '#22C55E' } }] } },
+      { id: 'txt_g', type: 'Text', boundingBox: { x: 708, y: 18, width: 52, height: 16 }, text: { content: '自主航行', style: { fontSize: 13, fill: { type: 'solid', color: { value: '#E2E8F0' } } } } },
+      { id: 'dot_r', type: 'Box', boundingBox: { x: 691, y: 45, width: 9, height: 9 }, style: { fills: [{ type: 'solid', color: { value: '#EF4444' } }] } },
+      { id: 'txt_r', type: 'Text', boundingBox: { x: 708, y: 43, width: 52, height: 16 }, text: { content: '远程驾控', style: { fontSize: 13, fill: { type: 'solid', color: { value: '#E2E8F0' } } } } }
+    ]
+  };
+
+  const doc = LayoutInfer.buildIR2Document(mockL1);
+  assert.equal(doc.root.type, 'Row');
+  assert.ok(doc.root.style?.border?.all);
+  assert.ok(doc.root.children.length >= 7);
+  // Check coordinate conservation: no section drifted due to space-between even distribution
+  for (let i = 1; i < doc.root.children.length; i++) {
+    const prev = doc.root.children[i - 1];
+    const curr = doc.root.children[i];
+    assert.ok(curr.layout.boundingBox.x >= prev.layout.boundingBox.x + prev.layout.boundingBox.width - 2);
+  }
+});
