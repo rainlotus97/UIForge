@@ -58,14 +58,21 @@
 
     if (item.type === 'Box') node.children = [];
     if (item.type === 'Text') {
-      node.layout.width = { mode: 'hug' };
-      node.layout.height = { mode: 'hug' };
-      node.layout.flexShrink = 1;
-      node.layout.minWidth = { mode: 'fixed', value: 0 };
-      if (node.text && node.text.style && !node.text.style.lineHeight) {
-        const fs = node.text.style.fontSize || 14;
-        if (bb.height > 0 && bb.height <= fs * 1.8) {
-          node.text.style.lineHeight = { value: round(Math.max(fs, bb.height), 1), unit: 'px' };
+      if (item.needsOcr && item.text?.fallbackGlyphAssetId) {
+        node.layout.width = { mode: 'fixed', value: bb.width };
+        node.layout.height = { mode: 'fixed', value: bb.height };
+        node.layout.flexShrink = 1;
+        node.layout.minWidth = { mode: 'fixed', value: 0 };
+      } else {
+        node.layout.width = { mode: 'hug' };
+        node.layout.height = { mode: 'hug' };
+        node.layout.flexShrink = 1;
+        node.layout.minWidth = { mode: 'fixed', value: 0 };
+        if (node.text && node.text.style && !node.text.style.lineHeight) {
+          const fs = node.text.style.fontSize || 14;
+          if (bb.height > 0 && bb.height <= fs * 1.8) {
+            node.text.style.lineHeight = { value: round(Math.max(fs * 1.25, bb.height), 1), unit: 'px' };
+          }
         }
       }
     }
@@ -397,13 +404,23 @@
     const rowBox = unionBox(boxes);
     const isEdgeToEdge = parentWidth > 0 && rowBox.width >= parentWidth * 0.85;
     const isSpaceBetween = sorted.length === 2 && isEdgeToEdge && gaps[0] >= 16;
-    const alignItems = inferRowCrossAlign(sorted);
+    let alignItems = inferRowCrossAlign(sorted);
 
-    // If alignItems is 'start' and a child's y differs by > 4px from rowBox.y, preserve vertical offset via margin.top
+    // Coordinate conservation: if centering any child drifts its Y by > 3px, switch to 'start' + explicit margin.top
+    if (alignItems === 'center') {
+      const rowCenterY = rowBox.y + rowBox.height / 2;
+      const drifts = sorted.some(ch => {
+        const predY = rowCenterY - ch.layout.boundingBox.height / 2;
+        return Math.abs(predY - ch.layout.boundingBox.y) > 3;
+      });
+      if (drifts) alignItems = 'start';
+    }
+
+    // If alignItems is 'start' and a child's y differs by > 2px from rowBox.y, preserve vertical offset via margin.top
     if (alignItems === 'start') {
       for (const ch of sorted) {
         const dy = round(ch.layout.boundingBox.y - rowBox.y);
-        if (dy > 3) {
+        if (dy > 2) {
           ch.layout.margin = { ...(ch.layout.margin || { top: 0, right: 0, bottom: 0, left: 0 }), top: dy };
         }
       }
@@ -611,6 +628,15 @@
           if (cell.type === 'Box' && !cell.children?.length) {
             cell.layout.width = { mode: 'fill' };
           }
+          if (!/^(metric_indented_|metric_stack_)/.test(cell.id)) {
+            const cellDx = round(cell.layout.boundingBox.x - trackMeta[c].startX);
+            if (cellDx > 3) {
+              cell.layout.margin = {
+                ...(cell.layout.margin || { top: 0, right: 0, bottom: 0, left: 0 }),
+                left: (cell.layout.margin?.left || 0) + cellDx
+              };
+            }
+          }
           if (rowExtraTop > 0) {
             cell.layout.margin = {
               ...(cell.layout.margin || { top: 0, right: 0, bottom: 0, left: 0 }),
@@ -759,6 +785,57 @@
       return true;
     }
     return false;
+  }
+
+  /** Recognize equal-slot Segmented Control / Tab bar containers */
+  function tryRecognizeSegmentedBar(node) {
+    const bb = node.layout.boundingBox;
+    if (bb.width < 160 || bb.height > 64 || !node.children || node.children.length < 2 || node.children.length > 5) {
+      return false;
+    }
+    const n = node.children.length;
+    const sorted = [...node.children].sort((a, b) => a.layout.boundingBox.x - b.layout.boundingBox.x);
+    const slotW = bb.width / n;
+    const hasContainerSlot = sorted.some(c => c.type === 'Box' || c.type === 'Row');
+    if (!hasContainerSlot) return false;
+
+    for (let i = 0; i < n; i++) {
+      const cb = sorted[i].layout.boundingBox;
+      const cx = cb.x + cb.width / 2;
+      const expectedCenter = bb.x + (i + 0.5) * slotW;
+      if (Math.abs(cx - expectedCenter) > 12) return false;
+      if (cb.width > slotW + 8) return false;
+    }
+
+    const activeSlot = sorted.find(c => c.type === 'Box' || c.type === 'Row');
+    const padV = activeSlot ? Math.max(0, round(activeSlot.layout.boundingBox.y - bb.y)) : 0;
+    const padH = activeSlot ? Math.max(0, round(activeSlot.layout.boundingBox.x - bb.x)) : 0;
+    const activeIdx = sorted.indexOf(activeSlot);
+    const symPadH = activeIdx === 0 ? padH : (activeIdx === n - 1 ? Math.max(0, round((bb.x + bb.width) - (activeSlot.layout.boundingBox.x + activeSlot.layout.boundingBox.width))) : 0);
+
+    node.type = 'Grid';
+    node.layout.padding = (padV > 0 || symPadH > 0) ? { top: padV, right: symPadH, bottom: padV, left: symPadH } : undefined;
+    node.layout.rowGap = 0;
+    node.layout.columnGap = 0;
+    node.layout.alignItems = 'stretch';
+    node.layout.grid = {
+      templateColumns: Array.from({ length: n }, () => '1fr'),
+      justifyItems: 'stretch'
+    };
+    node.children = sorted.map(ch => {
+      if (ch.type === 'Box' || ch.type === 'Row') {
+        ch.layout.width = { mode: 'fill' };
+        if (activeSlot) ch.layout.minHeight = { mode: 'fixed', value: activeSlot.layout.boundingBox.height };
+        return ch;
+      }
+      return makeVirtualContainer(`tab_slot_${virtualCounter++}`, 'Row', [ch], {
+        width: { mode: 'fill' },
+        height: { mode: 'fill' },
+        justifyContent: 'center',
+        alignItems: 'center'
+      });
+    });
+    return true;
   }
 
   /** Stage 3: Recursive layout tree inference */
@@ -912,7 +989,11 @@
       return node;
     }
 
-    // 3. Single Y band -> project along X axis (Row)
+    // 3. Single Y band -> check Segmented Bar first, then project along X axis (Row)
+    if (tryRecognizeSegmentedBar(node)) {
+      return node;
+    }
+
     const byX = [...workChildren].sort((a, b) => a.layout.boundingBox.x - b.layout.boundingBox.x);
     const xBands = groupByProjection(byX, 'x', 'width');
 
@@ -960,16 +1041,20 @@
     }
 
     if (node.type === 'Text' && node.text?.style) {
-      const isRowChild = parentType === 'Row';
-      const isShortTitle = (node.text.content || '').length <= 16 && !node.text.content.includes('\n');
-      if (isRowChild && isShortTitle) {
-        node.text.overflowPolicy = node.text.overflowPolicy || { mode: 'ellipsis', maxLines: 1 };
-        node.text.style.maxLines = node.text.style.maxLines || 1;
-        node.text.style.textOverflow = node.text.style.textOverflow || 'ellipsis';
+      if (node.meta?.needsOcr && node.text?.fallbackGlyphAssetId) {
+        // Keep exact glyph bounds until hydrated
       } else {
-        node.text.overflowPolicy = node.text.overflowPolicy || { mode: 'wrap', maxLines: 0 };
-        node.text.style.whiteSpace = node.text.style.whiteSpace || 'normal';
-        node.text.style.wordBreak = node.text.style.wordBreak || 'break-word';
+        const isRowChild = parentType === 'Row';
+        const isShortTitle = (node.text.content || '').length <= 16 && !node.text.content.includes('\n');
+        if (isRowChild && isShortTitle) {
+          node.text.overflowPolicy = node.text.overflowPolicy || { mode: 'ellipsis', maxLines: 1 };
+          node.text.style.maxLines = node.text.style.maxLines || 1;
+          node.text.style.textOverflow = node.text.style.textOverflow || 'ellipsis';
+        } else {
+          node.text.overflowPolicy = node.text.overflowPolicy || { mode: 'wrap', maxLines: 0 };
+          node.text.style.whiteSpace = node.text.style.whiteSpace || 'normal';
+          node.text.style.wordBreak = node.text.style.wordBreak || 'break-word';
+        }
       }
     }
 

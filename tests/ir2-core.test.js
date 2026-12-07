@@ -83,7 +83,15 @@ test('L1Extractor.isOutlinedTextPath and pBox regression fix', () => {
   const textNode = scene.flatNodes.find(n => n.type === 'Text');
   assert.ok(textNode);
   assert.equal(textNode.needsOcr, true);
-  assert.equal(textNode.text.style.fontSize, 11);
+  assert.ok(textNode.text.fallbackGlyphAssetId);
+  assert.ok(scene.assets[textNode.text.fallbackGlyphAssetId].content.includes('overflow="visible"'));
+  assert.equal(textNode.text.style.fontSize, 16);
+});
+
+test('L1Extractor.wrapStandaloneSvg preserves sub-pixel viewBox and overflow="visible"', () => {
+  const xml = L1Extractor.wrapStandaloneSvg('<circle cx="31" cy="147" r="5.5"/>', { x: 25.5, y: 141.5, width: 11, height: 11 }, null, 'svg_t');
+  assert.match(xml, /overflow="visible"/);
+  assert.match(xml, /viewBox="25\.5 141\.5 11 11"/);
 });
 
 test('LayoutInfer produces v2.2.0 with heterogeneous gaps, overlay anchor, tokens, states & transitions', () => {
@@ -230,4 +238,29 @@ test('LayoutInfer preserves heterogeneous Grid row gaps and indents metric value
   // Row 3 cells (index 4 and 5) preserve extra 28px top margin (40 - 12 = 28)
   assert.equal(grid.children[4].layout.margin?.top, 28);
   assert.equal(grid.children[5].layout.margin?.top, 28);
+});
+
+test('LayoutInfer detects equal-slot Segmented Bar as 1fr Grid and Validator does not penalize lossless glyphs', () => {
+  const mockL1 = {
+    viewport: { x: 0, y: 0, width: 400, height: 120 },
+    assets: { svg_g: { id: 'svg_g', kind: 'svg', content: '<svg overflow="visible"/>', intrinsicSize: { width: 56, height: 14 } } },
+    flatNodes: [
+      { id: 'card', type: 'Box', boundingBox: { x: 0, y: 0, width: 400, height: 120 }, style: { fills: [{ type: 'solid', color: { value: '#111827' } }] } },
+      { id: 'seg_bar', type: 'Box', boundingBox: { x: 24, y: 20, width: 352, height: 38 }, style: { fills: [{ type: 'solid', color: { value: '#1F2937' } }], borderRadius: { topLeft: 19, topRight: 19, bottomRight: 19, bottomLeft: 19 } } },
+      { id: 'tab_active', type: 'Box', boundingBox: { x: 26, y: 22, width: 174, height: 34 }, style: { fills: [{ type: 'solid', color: { value: '#374151' } }], borderRadius: { topLeft: 17, topRight: 17, bottomRight: 17, bottomLeft: 17 } } },
+      { id: 't_tab1', type: 'Text', needsOcr: true, boundingBox: { x: 85, y: 32, width: 56, height: 14 }, text: { content: '[待回填文本 T1]', fallbackGlyphAssetId: 'svg_g', style: { fontSize: 14, fill: { type: 'solid', color: { value: '#FFF' } } } } },
+      { id: 't_tab2', type: 'Text', needsOcr: true, boundingBox: { x: 256, y: 32, width: 64, height: 14 }, text: { content: '[待回填文本 T2]', fallbackGlyphAssetId: 'svg_g', style: { fontSize: 14, fill: { type: 'solid', color: { value: '#9CA3AF' } } } } }
+    ]
+  };
+
+  const doc = LayoutInfer.buildIR2Document(mockL1);
+  const seg = doc.root.children.find(c => c.id === 'seg_bar');
+  assert.equal(seg.type, 'Grid');
+  assert.deepEqual(seg.layout.grid.templateColumns, ['1fr', '1fr']);
+  assert.equal(seg.children[1].type, 'Row');
+  assert.equal(seg.children[1].layout.justifyContent, 'center');
+
+  const val = Validator.validateIR2(doc);
+  assert.equal(val.valid, true);
+  assert.equal(val.score, 100);
 });

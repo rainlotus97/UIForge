@@ -469,6 +469,14 @@
       }
 
       if (node.type === 'Text' && node.text) {
+        if (node.meta?.needsOcr && node.text.fallbackGlyphAssetId && assets[node.text.fallbackGlyphAssetId]?.content) {
+          el.style.display = 'inline-flex';
+          el.style.alignItems = 'center';
+          el.style.justifyContent = 'center';
+          el.style.overflow = 'visible';
+          el.innerHTML = assets[node.text.fallbackGlyphAssetId].content;
+          return el;
+        }
         const ts = node.text.style;
         applyStyleObjectToElement(el, buildTextCssMap(ts, node.text.overflowPolicy, assets));
         if (Array.isArray(node.text.spans) && node.text.spans.length > 0) {
@@ -490,6 +498,7 @@
         el.style.alignItems = 'center';
         el.style.justifyContent = 'center';
         el.style.flexShrink = '0';
+        el.style.overflow = 'visible';
         if (asset?.content) el.innerHTML = asset.content;
         return el;
       }
@@ -561,21 +570,30 @@
 
       let inner = '';
       if (node.type === 'Text' && node.text) {
-        const ts = node.text.style;
-        Object.assign(styles, buildTextCssMap(ts, node.text.overflowPolicy, assets));
-        if (Array.isArray(node.text.spans) && node.text.spans.length > 0) {
-          inner = node.text.spans.map(sp => {
-            const sCss = styleMapToInlineCss(buildTextCssMap({ ...ts, ...(sp.styleOverride || {}) }, { mode: 'wrap' }, assets));
-            return `<span style="${escapeXml(sCss)}">${escapeXml(sp.content)}</span>`;
-          }).join('');
+        if (node.meta?.needsOcr && node.text.fallbackGlyphAssetId && assets[node.text.fallbackGlyphAssetId]?.content) {
+          styles.display = 'inline-flex';
+          styles.alignItems = 'center';
+          styles.justifyContent = 'center';
+          styles.overflow = 'visible';
+          inner = assets[node.text.fallbackGlyphAssetId].content;
         } else {
-          inner = escapeXml(node.text.content);
+          const ts = node.text.style;
+          Object.assign(styles, buildTextCssMap(ts, node.text.overflowPolicy, assets));
+          if (Array.isArray(node.text.spans) && node.text.spans.length > 0) {
+            inner = node.text.spans.map(sp => {
+              const sCss = styleMapToInlineCss(buildTextCssMap({ ...ts, ...(sp.styleOverride || {}) }, { mode: 'wrap' }, assets));
+              return `<span style="${escapeXml(sCss)}">${escapeXml(sp.content)}</span>`;
+            }).join('');
+          } else {
+            inner = escapeXml(node.text.content);
+          }
         }
       } else if (node.type === 'Vector' && node.media?.assetId) {
         styles.display = 'inline-flex';
         styles.alignItems = 'center';
         styles.justifyContent = 'center';
         styles.flexShrink = '0';
+        styles.overflow = 'visible';
         inner = assets[node.media.assetId]?.content || '';
       } else if (node.type === 'Image' && node.media?.assetId) {
         const content = assets[node.media.assetId]?.content || '';

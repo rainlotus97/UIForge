@@ -21,20 +21,9 @@
       <button id="btnCopyIr">复制当前输出</button>
       <button id="btnDownloadIr">下载 ir2.json</button>
       <span class="sep"></span>
-      <button id="btnExportCleanPng">导出原图 PNG</button>
-      <button id="btnExportOcrPng">导出编号图 PNG (SoM)</button>
-      <button id="btnCopyVlmPrompt">复制 VLM Prompt</button>
-      <button id="btnToggleHydrate">2. VLM 回填</button>
-      <span class="sep"></span>
       <label class="ctrl-label">
-        KV 拆分：
-        <select id="selKvMode">
-          <option value="none">不拆分</option>
-          <option value="spans">富文本分段</option>
-          <option value="row-inline">双节点左对齐</option>
-          <option value="row-label-right">双节点定宽右对齐</option>
-          <option value="row-between">双节点两端对齐</option>
-        </select>
+        屏宽缩放：<span id="lblScale">100%</span>
+        <input type="range" id="rngScale" min="80" max="130" value="100" step="5" />
       </label>
       <label class="ctrl-label">
         抗压测试：
@@ -45,25 +34,37 @@
           <option value="unbroken">无空格长串</option>
         </select>
       </label>
-      <label class="ctrl-label">
-        屏宽缩放：<span id="lblScale">100%</span>
-        <input type="range" id="rngScale" min="80" max="130" value="100" step="5" />
-      </label>
+      <span class="sep"></span>
+      <button id="btnToggleAdvanced">高级工具 (OCR / KV) ▾</button>
     </div>
     <div id="stateBar" class="state-bar hidden"></div>
-    <div id="status" class="status">选择内置样例或粘贴 SVG 源码后点击「1. 解析并构建 IR2」。</div>
+    <div id="status" class="status">粘贴 SVG 源码或选择内置样例后点击「1. 解析并构建 IR2」。轮廓文字默认以无损矢量字形预览，无需手动回填。</div>
   </header>
 
-  <section id="hydrateBar" class="hydrate-bar hidden">
+  <!-- 可选高级工具抽屉（VLM OCR 回填 & KV 拆分） -->
+  <section id="advancedBar" class="hydrate-bar hidden">
     <div class="hydrate-head">
-      <strong>VLM 文本与语义回填（粘贴 {"T1": "友联6", ...} 映射 JSON）</strong>
-      <div class="hydrate-actions">
-        <button id="btnFillDemoPatch">填入示例文案</button>
-        <button class="primary" id="btnApplyPatch">应用回填并重新校验</button>
-        <button id="btnCloseHydrate">收起</button>
+      <div class="hydrate-actions" style="flex-wrap:wrap;align-items:center;">
+        <label class="ctrl-label">
+          KV 拆分模式：
+          <select id="selKvMode">
+            <option value="none">不拆分</option>
+            <option value="spans">富文本分段</option>
+            <option value="row-inline">双节点左对齐</option>
+            <option value="row-label-right">双节点定宽右对齐</option>
+            <option value="row-between">双节点两端对齐</option>
+          </select>
+        </label>
+        <span class="sep"></span>
+        <button id="btnExportCleanPng">导出原图 PNG</button>
+        <button id="btnExportOcrPng">导出编号图 PNG (SoM)</button>
+        <button id="btnCopyVlmPrompt">复制 VLM Prompt</button>
+        <button id="btnFillDemoPatch">填入示例回填 JSON</button>
+        <button class="primary" id="btnApplyPatch">应用 VLM 文本回填</button>
       </div>
+      <button id="btnCloseAdvanced">收起</button>
     </div>
-    <textarea id="patchInput" rows="3" placeholder='示例：{"T1": {"content": "2026-04-26 13:00:00", "fontSize": 12}}'></textarea>
+    <textarea id="patchInput" rows="3" placeholder='可选 VLM 语义/文本回填 JSON，示例：{"T1": {"content": "友联6", "fontSize": 20, "role": "dynamic_value"}}'></textarea>
   </section>
 
   <main class="workspace">
@@ -76,10 +77,10 @@
       <textarea id="svgInput" placeholder="在此粘贴 <svg>...</svg> 源码，或从上方选择内置样例..."></textarea>
 
       <div class="panel-head" style="margin-top: 4px;">
-        <strong>IR2 契约 &amp; 实时几何漂移校验</strong>
+        <strong>IR2 结构与几何对齐报告</strong>
         <span id="badgeScore" class="badge">未运行</span>
       </div>
-      <div id="validationReport" class="report-box">点击「解析并构建 IR2」后自动执行 Schema 校验与 DOM 实时几何漂移测量。</div>
+      <div id="validationReport" class="report-box">点击「解析并构建 IR2」后自动执行结构校验与 DOM 坐标对齐检查；点击偏移项可定位预览节点。</div>
     </section>
 
     <!-- 中栏：多模式渲染对照 -->

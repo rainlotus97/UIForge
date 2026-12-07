@@ -29,7 +29,7 @@
   }
 
   function isVirtualLayoutNode(id) {
-    return /^(grid_|row_|row_split_|col_|spacer_|metric_)/.test(id);
+    return /^(grid_|row_|row_split_|col_|spacer_|metric_|tab_slot_)/.test(id);
   }
 
   /** Measure rendered DOM inside browser / Playwright into standard RuntimeSnapshot */
@@ -144,8 +144,8 @@
         });
       }
 
-      // Text check
-      if (node.type === 'Text' && node.text?.content && snapNode.text !== undefined) {
+      // Text check (skip placeholder text mismatch when lossless fallbackGlyphAssetId SVG is rendered)
+      if (node.type === 'Text' && !(node.meta?.needsOcr && node.text?.fallbackGlyphAssetId) && node.text?.content && snapNode.text !== undefined) {
         const expText = node.text.content.replace(/\s+/g, ' ').trim();
         const actText = snapNode.text.replace(/\s+/g, ' ').trim();
         if (expText !== actText) {

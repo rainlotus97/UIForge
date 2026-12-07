@@ -169,6 +169,9 @@
             }
 
             delete node.meta.needsOcr;
+            delete node.text.fallbackGlyphAssetId;
+            node.layout.width = { mode: 'hug' };
+            node.layout.height = { mode: 'hug' };
             updatedCount++;
           }
         }
@@ -346,6 +349,12 @@
 
     function walk(node) {
       if (node.type === 'Text' && node.text) {
+        if (node.text.fallbackGlyphAssetId) {
+          delete node.text.fallbackGlyphAssetId;
+          delete node.meta?.needsOcr;
+          node.layout.width = { mode: 'hug' };
+          node.layout.height = { mode: 'hug' };
+        }
         node.text.content = mutateText(node, node.text.content);
         delete node.text.spans;
       }

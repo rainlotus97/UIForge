@@ -57,7 +57,7 @@
     selKvMode: document.getElementById('selKvMode'),
     overlayLegend: document.getElementById('overlayLegend'),
     previewModeWrap: document.getElementById('previewModeWrap'),
-    hydrateBar: document.getElementById('hydrateBar'),
+    advancedBar: document.getElementById('advancedBar'),
     patchInput: document.getElementById('patchInput')
   };
 
@@ -118,38 +118,51 @@
     }
   }
 
+  function highlightNodeInPreview(irId) {
+    document.querySelectorAll('.ir2-highlight-pulse').forEach(el => el.classList.remove('ir2-highlight-pulse'));
+    document.querySelectorAll(`[data-ir-id="${irId}"]`).forEach(el => {
+      el.classList.add('ir2-highlight-pulse');
+      el.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'nearest' });
+    });
+  }
+
   function renderValidationReport(res, fidelityRes) {
     const combinedScore = fidelityRes
-      ? Math.round(res.score * 0.5 + fidelityRes.geometryScore * 0.5)
+      ? Math.round(res.score * 0.4 + fidelityRes.geometryScore * 0.6)
       : res.score;
     const isOk = res.valid && (!fidelityRes || fidelityRes.passed);
     els.badgeScore.textContent = `${isOk ? '通过' : '需关注'} · ${combinedScore} 分`;
     els.badgeScore.className = 'badge ' + (!res.valid ? 'fail' : (res.warnings.length || (fidelityRes && !fidelityRes.passed)) ? 'warn' : 'pass');
 
     const ef = res.stats.effectsCaptured;
+    const glyphCount = res.stats.pendingOcrNodes - (res.stats.pendingOcrWithoutGlyph || 0);
     const lines = [
-      `<div class="report-item"><strong>节点树结构：</strong>共 ${res.stats.totalNodes} 节点（容器 ${res.stats.containers} [Grid ${res.stats.gridNodes}] / 文本 ${res.stats.textNodes} / 图标 ${res.stats.vectorNodes} / 开关 ${res.stats.switchNodes} / 分割线 ${res.stats.dividerNodes}），资产 ${res.stats.assetCount} 项，Tokens ${res.stats.tokenCount} 项，交互态 ${res.stats.stateCount} 项。</div>`,
-      `<div class="report-item"><strong>视觉特效：</strong>渐变 ${ef.gradients} · 边框 ${ef.borders} · 圆角 ${ef.radius} · 毛玻璃 ${ef.blurs} · 阴影 ${ef.shadows} · 语义绑定 ${res.stats.kvBoundNodes} 项。</div>`
+      `<div class="report-item"><strong>1. 节点树结构：</strong>共 ${res.stats.totalNodes} 节点（容器 ${res.stats.containers} [Grid ${res.stats.gridNodes}] / 文本 ${res.stats.textNodes}${glyphCount > 0 ? ` [矢量字形 ${glyphCount}]` : ''} / 图标 ${res.stats.vectorNodes} / 开关 ${res.stats.switchNodes} / 分割线 ${res.stats.dividerNodes}），资产 ${res.stats.assetCount} 项，Tokens ${res.stats.tokenCount} 项${res.stats.stateCount ? `，交互态 ${res.stats.stateCount} 项` : ''}。</div>`,
+      `<div class="report-item"><strong>2. 视觉特效：</strong>渐变 ${ef.gradients} · 边框 ${ef.borders} · 圆角 ${ef.radius} · 毛玻璃 ${ef.blurs} · 阴影 ${ef.shadows}。</div>`
     ];
 
     if (fidelityRes) {
       const cls = fidelityRes.passed ? 'report-ok' : 'report-warn';
-      lines.push(`<div class="report-item ${cls}"><strong>DOM 实时几何校验：</strong>${fidelityRes.passedGeometry}/${fidelityRes.totalChecked} 节点对齐基准（${fidelityRes.geometryScore}%）</div>`);
+      lines.push(`<div class="report-item ${cls}"><strong>3. 实时几何对齐：</strong>${fidelityRes.passedGeometry}/${fidelityRes.totalChecked} 节点对齐基准（${fidelityRes.geometryScore}%）</div>`);
       if (fidelityRes.geometryDrifts.length > 0) {
-        fidelityRes.geometryDrifts.slice(0, 6).forEach(d => {
-          lines.push(`<div class="report-item report-warn">↳ ${d.id} (${d.type}): Δx=${d.delta.dx}, Δy=${d.delta.dy}, Δw=${d.delta.dw}, Δh=${d.delta.dh}</div>`);
+        fidelityRes.geometryDrifts.slice(0, 8).forEach(d => {
+          lines.push(`<div class="report-item report-warn drift-link" data-highlight-id="${d.id}" title="点击在预览中定位该节点">↳ ${d.id} (${d.type}): Δx=${d.delta.dx}, Δy=${d.delta.dy}, Δw=${d.delta.dw}, Δh=${d.delta.dh}</div>`);
         });
       }
     }
 
     if (res.errors.length === 0) {
-      lines.push('<div class="report-item report-ok">✓ IR2 v2.2 Schema 契约、响应式策略与资产引用全部通过。</div>');
+      lines.push('<div class="report-item report-ok">✓ IR2 v2.2 协议契约与资产引用全部合法。</div>');
     } else {
       res.errors.forEach(e => lines.push(`<div class="report-item report-err">✗ ${e}</div>`));
     }
 
     res.warnings.forEach(w => lines.push(`<div class="report-item report-warn">⚠ ${w}</div>`));
     els.report.innerHTML = lines.join('');
+
+    els.report.querySelectorAll('[data-highlight-id]').forEach(el => {
+      el.onclick = () => highlightNodeInPreview(el.dataset.highlightId);
+    });
   }
 
   function formatOutputForView(doc) {
@@ -343,8 +356,8 @@
       .then(() => setStatus('VLM 回填 Prompt 已复制到剪贴板。'));
   };
 
-  document.getElementById('btnToggleHydrate').onclick = () => els.hydrateBar.classList.toggle('hidden');
-  document.getElementById('btnCloseHydrate').onclick = () => els.hydrateBar.classList.add('hidden');
+  document.getElementById('btnToggleAdvanced').onclick = () => els.advancedBar.classList.toggle('hidden');
+  document.getElementById('btnCloseAdvanced').onclick = () => els.advancedBar.classList.add('hidden');
 
   document.getElementById('btnFillDemoPatch').onclick = () => {
     const pending = (state.irDoc ? buildCompactManifest(state.irDoc).pendingOcrIds : []);

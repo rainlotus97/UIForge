@@ -138,6 +138,32 @@ test('HtmlEmitter outputs gradient border, flex fill/weight, data-ir-id and inte
   assert.match(html, /__IR2_SET_STATE__/);
 });
 
+test('HtmlEmitter renders lossless fallbackGlyphAssetId SVG and VlmBridge transitions it to native text on patch', () => {
+  const VlmBridge = require('../packages/ir2-core/vlm-bridge');
+  const glyphIr = {
+    schemaVersion: '2.2.0',
+    meta: { viewport: { width: 200, height: 60 }, baseUnit: 'px' },
+    assets: {
+      svg_glyph1: { id: 'svg_glyph1', kind: 'svg', content: '<svg overflow="visible"><path d="M0 0"/></svg>', intrinsicSize: { width: 50, height: 14 } }
+    },
+    root: {
+      id: 't_glyph',
+      type: 'Text',
+      layout: { boundingBox: { x: 0, y: 0, width: 50, height: 14 }, width: { mode: 'fixed', value: 50 }, height: { mode: 'fixed', value: 14 } },
+      text: { content: '[待回填文本 T1]', fallbackGlyphAssetId: 'svg_glyph1', style: { fontSize: 14, fill: { type: 'solid', color: { value: '#FFF' } } } },
+      meta: { renderMode: 'native', needsOcr: true }
+    }
+  };
+  const htmlGlyph = HtmlEmitter.emitHtmlDocument(glyphIr);
+  assert.match(htmlGlyph, /<svg overflow="visible"><path d="M0 0"\/><\/svg>/);
+  assert.doesNotMatch(htmlGlyph, /\[待回填文本 T1\]/);
+
+  const { doc: hydrated } = VlmBridge.applyVlmPatch(glyphIr, { t_glyph: '招商001' });
+  const htmlNative = HtmlEmitter.emitHtmlDocument(hydrated);
+  assert.match(htmlNative, />招商001</);
+  assert.equal(hydrated.root.layout.width.mode, 'hug');
+});
+
 test('ArkUiEmitter emits .id() anchors, .borderRadius(), Toggle, and animateTo', () => {
   const ark = ArkUiEmitter.emitArkUI(SAMPLE_IR);
   assert.match(ark, /\.id\('ir_card_root'\)/);

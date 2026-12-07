@@ -29,6 +29,7 @@
       textNodes: 0,
       kvBoundNodes: 0,
       pendingOcrNodes: 0,
+      pendingOcrWithoutGlyph: 0,
       vectorNodes: 0,
       imageNodes: 0,
       dividerNodes: 0,
@@ -114,7 +115,10 @@
         if (node.text?.overflowPolicy && !VALID_OVERFLOW_MODES.has(node.text.overflowPolicy.mode)) {
           errors.push(`${path} (${node.id}): 非法的 text.overflowPolicy.mode="${node.text.overflowPolicy.mode}"。`);
         }
-        if (node.meta?.needsOcr) stats.pendingOcrNodes++;
+        if (node.meta?.needsOcr) {
+          stats.pendingOcrNodes++;
+          if (!node.text?.fallbackGlyphAssetId) stats.pendingOcrWithoutGlyph++;
+        }
       }
 
       if (node.type === 'Vector' || node.type === 'Image') {
@@ -169,8 +173,8 @@
       }
     }
 
-    if (stats.pendingOcrNodes > 0) {
-      warnings.push(`检测到 ${stats.pendingOcrNodes} 个轮廓文字待 VLM 回填文案。`);
+    if (stats.pendingOcrWithoutGlyph > 0) {
+      warnings.push(`检测到 ${stats.pendingOcrWithoutGlyph} 个轮廓文字待 VLM 回填文案。`);
     }
     if (stats.fixedTextContainers > 0) {
       warnings.push(`有 ${stats.fixedTextContainers} 个文本包裹容器仍为 fixed 固定宽度，长文案可能溢出。`);
@@ -182,7 +186,7 @@
 
     let score = 100;
     score -= errors.length * 25;
-    score -= stats.pendingOcrNodes > 0 ? 8 : 0;
+    score -= stats.pendingOcrWithoutGlyph > 0 ? 8 : 0;
     score -= stats.fixedTextContainers * 4;
     score -= Math.min(15, stats.unparsedCount * 5);
     score = Math.max(0, score);

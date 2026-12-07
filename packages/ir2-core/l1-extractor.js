@@ -22,6 +22,39 @@
   const ICON_NAME_RE = /^(ic|icon|logo|arrow|chevron|close|badge_icon|glyph)/i;
   const INTERACTIVE_OR_CONTAINER_RE = /^(switch|toggle|btn|button|badge|pill|card|section|trigger|profile|header|row|col|grid)/i;
 
+  function estimateOutlinedFontSize(box, d) {
+    const mCount = (d.match(/[Mm]/g) || []).length;
+    const estChars = Math.max(1, box.width / Math.max(1, box.height * 0.72));
+    const strokesPerChar = mCount / estChars;
+    // CJK glyphs have significantly more subpaths per character than Latin/digits
+    const inkRatio = strokesPerChar >= 2.2 ? 0.86 : 0.74;
+    const rawSize = box.height / inkRatio;
+    const scale = [10, 11, 12, 13, 14, 15, 16, 18, 20, 22, 24, 28, 32, 36];
+    let best = scale[0];
+    let bestDiff = Infinity;
+    for (const s of scale) {
+      const diff = Math.abs(s - rawSize);
+      if (diff < bestDiff) {
+        bestDiff = diff;
+        best = s;
+      }
+    }
+    return best;
+  }
+
+  function unionRawBox(boxes) {
+    if (!boxes || boxes.length === 0) return { x: 0, y: 0, width: 0, height: 0 };
+    const minX = Math.min(...boxes.map(b => b.x));
+    const minY = Math.min(...boxes.map(b => b.y));
+    const maxX = Math.max(...boxes.map(b => b.x + b.width));
+    const maxY = Math.max(...boxes.map(b => b.y + b.height));
+    return {
+      x: round(minX, 2),
+      y: round(minY, 2),
+      width: round(maxX - minX, 2),
+      height: round(maxY - minY, 2)
+    };
+  }
   function isOutlinedTextPath(d, box) {
     if (!d || box.height < 7 || box.height > 54) return false;
     const mCount = (d.match(/[Mm]/g) || []).length;
@@ -87,7 +120,7 @@
 
     const Serializer = typeof XMLSerializer !== 'undefined'
       ? XMLSerializer
-      : rootSvg.ownerDocument?.defaultView?.XMLSerializer;
+      : rootSvg?.ownerDocument?.defaultView?.XMLSerializer;
 
     let defsXml = '';
     if (refIds.size > 0 && rootSvg) {
@@ -104,15 +137,17 @@
       if (pieces.length > 0) defsXml = `<defs>${pieces.join('')}</defs>`;
     }
 
-    const w = Math.max(1, box.width);
-    const h = Math.max(1, box.height);
-    const rawSvg = `<svg xmlns="http://www.w3.org/2000/svg" width="100%" height="100%" preserveAspectRatio="xMidYMid meet" viewBox="${box.x} ${box.y} ${w} ${h}">${defsXml}${innerXml}</svg>`;
+    const w = Math.max(0.5, round(box.width, 2));
+    const h = Math.max(0.5, round(box.height, 2));
+    const vx = round(box.x, 2);
+    const vy = round(box.y, 2);
+    const rawSvg = `<svg xmlns="http://www.w3.org/2000/svg" width="100%" height="100%" overflow="visible" preserveAspectRatio="xMidYMid meet" viewBox="${vx} ${vy} ${w} ${h}">${defsXml}${innerXml}</svg>`;
     const nsPrefix = assetIdHint || `svg_${shortHash(rawSvg)}`;
     return namespaceSvgIds(rawSvg, nsPrefix);
   }
 
   function registerSvgAsset(assets, innerXml, box, rootSvg) {
-    const rawKey = `${box.x}:${box.y}:${box.width}:${box.height}:${innerXml}`;
+    const rawKey = `${round(box.x, 2)}:${round(box.y, 2)}:${round(box.width, 2)}:${round(box.height, 2)}:${innerXml}`;
     const assetId = `svg_${shortHash(rawKey)}`;
     if (!assets[assetId]) {
       const namespacedSvg = wrapStandaloneSvg(innerXml, box, rootSvg, assetId);
@@ -120,7 +155,7 @@
         id: assetId,
         kind: 'svg',
         content: namespacedSvg,
-        intrinsicSize: { width: Math.max(1, box.width), height: Math.max(1, box.height) }
+        intrinsicSize: { width: Math.max(1, round(box.width, 2)), height: Math.max(1, round(box.height, 2)) }
       };
     }
     return assetId;
@@ -281,6 +316,16 @@
       };
     }
 
+    function getRawBox(el) {
+      const r = el.getBoundingClientRect();
+      return {
+        x: round(r.left - rootRect.left, 2),
+        y: round(r.top - rootRect.top, 2),
+        width: round(r.width, 2),
+        height: round(r.height, 2)
+      };
+    }
+
     function recordRaw(id, el, box, extra) {
       rawRegistry[id] = {
         id,
@@ -314,6 +359,7 @@
       if (cs.display === 'none' || cs.visibility === 'hidden' || parseFloat(cs.opacity) === 0) return;
 
       const box = getBox(el);
+      const rawBox = getRawBox(el);
       const layerName = el.getAttribute('id') || el.getAttribute('data-name') || undefined;
 
       // 1. <g> container: check single outlined text <path> BEFORE compact vector group
@@ -322,10 +368,14 @@
           const p = el.children[0];
           const pCs = getComputedStyleSafe(p);
           const pBox = getBox(p);
+          const pRawBox = getRawBox(p);
           const d = p.getAttribute('d') || '';
           if (isOutlinedTextPath(d, pBox)) {
             const id = `T${textIdx++}`;
             const fill = resolveFillPaint(p, pCs, rootSvg, assets, pBox) || { type: 'solid', color: { value: '#FFFFFF' } };
+            const estFs = estimateOutlinedFontSize(pBox, d);
+            const glyphXml = serializeSvgFragment(p, rootSvg, inheritedCtx.opacity);
+            const glyphAssetId = registerSvgAsset(assets, glyphXml, pRawBox, rootSvg);
             recordRaw(id, p, pBox, { kind: 'outlined_text' });
             flatItems.push({
               id,
@@ -335,10 +385,12 @@
               boundingBox: pBox,
               text: {
                 content: `[待回填文本 ${id}]`,
+                fallbackGlyphAssetId: glyphAssetId,
                 ocrConfidence: 0,
                 style: {
-                  fontSize: Math.max(10, round(pBox.height * 0.95)),
-                  fontWeight: pBox.height >= 17 ? 600 : 400,
+                  fontSize: estFs,
+                  fontWeight: estFs >= 17 ? 600 : 400,
+                  lineHeight: { value: round(estFs * 1.3, 1), unit: 'px' },
                   fill
                 }
               },
@@ -359,6 +411,7 @@
             name: layerName,
             type: 'Vector',
             boundingBox: box,
+            _rawBox: rawBox,
             _xmlParts: [xml],
             _rawIds: [id],
             _groupId: inheritedCtx.groupId || layerName,
@@ -551,10 +604,13 @@
         return;
       }
 
-      // 9. Standalone outlined text <path> (FIX: use box.height instead of undefined pBox.height)
+      // 9. Standalone outlined text <path>
       if (tag === 'path' && isOutlinedTextPath(d, box)) {
         const id = `T${textIdx++}`;
         const fill = (style && style.fills && style.fills[0]) || { type: 'solid', color: { value: '#FFFFFF' } };
+        const estFs = estimateOutlinedFontSize(box, d);
+        const glyphXml = serializeSvgFragment(el, rootSvg, inheritedCtx.opacity);
+        const glyphAssetId = registerSvgAsset(assets, glyphXml, rawBox, rootSvg);
         recordRaw(id, el, box, { kind: 'outlined_text', groupId: inheritedCtx.groupId });
         flatItems.push({
           id,
@@ -564,10 +620,12 @@
           boundingBox: box,
           text: {
             content: `[待回填文本 ${id}]`,
+            fallbackGlyphAssetId: glyphAssetId,
             ocrConfidence: 0,
             style: {
-              fontSize: Math.max(10, round(box.height * 0.95)),
-              fontWeight: box.height >= 17 ? 600 : 400,
+              fontSize: estFs,
+              fontWeight: estFs >= 17 ? 600 : 400,
+              lineHeight: { value: round(estFs * 1.3, 1), unit: 'px' },
               fill
             }
           },
@@ -586,6 +644,7 @@
         name: layerName,
         type: 'Vector',
         boundingBox: box,
+        _rawBox: rawBox,
         _xmlParts: [serializeSvgFragment(el, rootSvg, inheritedCtx.opacity)],
         _rawIds: [id],
         _groupId: inheritedCtx.groupId,
@@ -696,7 +755,8 @@
           }
         }
         const innerXml = group.flatMap(g => g._xmlParts || []).join('');
-        const assetId = registerSvgAsset(assets, innerXml, uBox, rootSvg);
+        const rawUBox = unionRawBox(group.map(g => g._rawBox || g.boundingBox));
+        const assetId = registerSvgAsset(assets, innerXml, rawUBox, rootSvg);
 
         mergedNodes.push({
           id: a.id,
@@ -718,6 +778,8 @@
 
   return {
     extractL1Scene,
-    isOutlinedTextPath
+    isOutlinedTextPath,
+    estimateOutlinedFontSize,
+    wrapStandaloneSvg
   };
 });

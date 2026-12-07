@@ -369,6 +369,22 @@ textarea {
   outline: 1px dotted rgba(250, 173, 20, 0.6) !important;
 }
 
+.drift-link {
+  cursor: pointer;
+  padding: 2px 4px;
+  border-radius: 4px;
+}
+
+.drift-link:hover {
+  background: #fff3cd;
+}
+
+.ir2-highlight-pulse {
+  outline: 2px solid #f59e0b !important;
+  outline-offset: 1px;
+  box-shadow: 0 0 0 4px rgba(245, 158, 11, 0.35) !important;
+}
+
 .hidden {
   display: none !important;
 }
