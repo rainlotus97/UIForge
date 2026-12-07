@@ -256,6 +256,10 @@ test('LayoutInfer detects equal-slot Segmented Bar as 1fr Grid and Validator doe
   const doc = LayoutInfer.buildIR2Document(mockL1);
   const seg = doc.root.children.find(c => c.id === 'seg_bar');
   assert.equal(seg.type, 'Grid');
+  assert.equal(seg.layout.height.mode, 'fixed');
+  assert.equal(seg.layout.height.value, 38);
+  assert.equal(seg.children[0].layout.height.mode, 'fill');
+  assert.equal(seg.children[0].layout.minHeight, undefined);
   assert.deepEqual(seg.layout.grid.templateColumns, ['1fr', '1fr']);
   assert.equal(seg.children[1].type, 'Row');
   assert.equal(seg.children[1].layout.justifyContent, 'center');
@@ -263,4 +267,42 @@ test('LayoutInfer detects equal-slot Segmented Bar as 1fr Grid and Validator doe
   const val = Validator.validateIR2(doc);
   assert.equal(val.valid, true);
   assert.equal(val.score, 100);
+});
+
+test('LayoutInfer preserves top-edge conservation on metric icons and avoids double right margin on padded rows', () => {
+  const mockL1 = {
+    viewport: { x: 0, y: 0, width: 400, height: 220 },
+    assets: { svg_a: { id: 'svg_a', kind: 'svg', content: '<svg/>', intrinsicSize: { width: 14, height: 14 } } },
+    flatNodes: [
+      { id: 'card', type: 'Box', boundingBox: { x: 0, y: 0, width: 400, height: 220 }, style: { fills: [{ type: 'solid', color: { value: '#111827' } }] } },
+      // Icon sits higher than short uppercase label (ib.y = 86 < lb.y = 89)
+      { id: 'ic1', type: 'Vector', boundingBox: { x: 25, y: 86, width: 14, height: 14 }, media: { assetId: 'svg_a' } },
+      { id: 'lbl1', type: 'Text', boundingBox: { x: 47, y: 89, width: 32, height: 10 }, text: { content: 'HDG', style: { fontSize: 13, fill: { type: 'solid', color: { value: '#FFF' } } } } },
+      { id: 'val1', type: 'Text', boundingBox: { x: 47, y: 108, width: 44, height: 16 }, text: { content: '36.7°', style: { fontSize: 18, fill: { type: 'solid', color: { value: '#FFF' } } } } },
+      { id: 'ic2', type: 'Vector', boundingBox: { x: 225, y: 86, width: 14, height: 14 }, media: { assetId: 'svg_a' } },
+      { id: 'lbl2', type: 'Text', boundingBox: { x: 247, y: 89, width: 32, height: 10 }, text: { content: 'COG', style: { fontSize: 13, fill: { type: 'solid', color: { value: '#FFF' } } } } },
+      { id: 'val2', type: 'Text', boundingBox: { x: 247, y: 108, width: 44, height: 16 }, text: { content: '38.2°', style: { fontSize: 18, fill: { type: 'solid', color: { value: '#FFF' } } } } },
+      // Second row to trigger 2-row Grid
+      { id: 'ic3', type: 'Vector', boundingBox: { x: 25, y: 134, width: 14, height: 14 }, media: { assetId: 'svg_a' } },
+      { id: 'lbl3', type: 'Text', boundingBox: { x: 47, y: 136, width: 32, height: 10 }, text: { content: 'SOG', style: { fontSize: 13, fill: { type: 'solid', color: { value: '#FFF' } } } } },
+      { id: 'ic4', type: 'Vector', boundingBox: { x: 225, y: 134, width: 14, height: 14 }, media: { assetId: 'svg_a' } },
+      { id: 'lbl4', type: 'Text', boundingBox: { x: 247, y: 136, width: 32, height: 10 }, text: { content: 'SPD', style: { fontSize: 13, fill: { type: 'solid', color: { value: '#FFF' } } } } },
+      // Padded footer box (x=16, w=368) with chevron at x=355..368 (padding.right = 16)
+      { id: 'footer_bar', type: 'Box', boundingBox: { x: 16, y: 168, width: 368, height: 36 }, style: { fills: [{ type: 'solid', color: { value: '#1F2937' } }] } },
+      { id: 'footer_lbl', type: 'Text', boundingBox: { x: 32, y: 178, width: 34, height: 16 }, text: { content: '详情', style: { fontSize: 14, fill: { type: 'solid', color: { value: '#FFF' } } } } },
+      { id: 'footer_chev', type: 'Vector', boundingBox: { x: 355, y: 182, width: 13, height: 8 }, media: { assetId: 'svg_a' } }
+    ]
+  };
+
+  const doc = LayoutInfer.buildIR2Document(mockL1);
+  const grid = doc.root.children.find(c => c.type === 'Grid');
+  assert.ok(grid);
+  const firstCell = grid.children[0];
+  assert.equal(firstCell.children[0].layout.margin, undefined);
+  assert.equal(firstCell.children[1].layout.margin?.top, 3);
+
+  const footer = doc.root.children.find(c => c.id === 'footer_bar');
+  assert.equal(footer.type, 'Row');
+  assert.equal(footer.layout.padding.right, 16);
+  assert.equal(footer.children[1].layout.margin, undefined);
 });

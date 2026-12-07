@@ -316,9 +316,11 @@
       const alignedWithLabel = Math.abs(vb.x - lb.x) <= 8 && vb.x >= ib.x + ib.width - 2;
       if (alignedWithLabel) {
         const hGap = Math.max(4, round(lb.x - (ib.x + ib.width)));
-        const iconOffsetTop = Math.max(0, round((lb.y + lb.height / 2) - (ib.y + ib.height / 2)));
-        if (iconOffsetTop > 0 && iconOffsetTop <= 6) {
-          icon.layout.margin = { top: iconOffsetTop, right: 0, bottom: 0, left: 0 };
+        const topY = Math.min(ib.y, lb.y);
+        const iconTop = round(ib.y - topY);
+        const labelTop = round(lb.y - topY);
+        if (iconTop > 0) {
+          icon.layout.margin = { top: iconTop, right: 0, bottom: 0, left: 0 };
         }
         const rightCol = makeVirtualContainer(
           `metric_text_${virtualCounter++}`,
@@ -328,6 +330,7 @@
             width: { mode: 'fill', weight: 1 },
             minWidth: { mode: 'fixed', value: 0 },
             alignItems: 'start',
+            ...(labelTop > 0 ? { margin: { top: labelTop, right: 0, bottom: 0, left: 0 } } : {}),
             gap: Math.max(2, round(vb.y - (lb.y + lb.height)))
           }
         );
@@ -788,7 +791,7 @@
   }
 
   /** Recognize equal-slot Segmented Control / Tab bar containers */
-  function tryRecognizeSegmentedBar(node) {
+  function tryRecognizeSegmentedBar(node, pBorderW = 0) {
     const bb = node.layout.boundingBox;
     if (bb.width < 160 || bb.height > 64 || !node.children || node.children.length < 2 || node.children.length > 5) {
       return false;
@@ -807,13 +810,15 @@
       if (cb.width > slotW + 8) return false;
     }
 
+    const bw = Math.max(0, round(pBorderW));
     const activeSlot = sorted.find(c => c.type === 'Box' || c.type === 'Row');
-    const padV = activeSlot ? Math.max(0, round(activeSlot.layout.boundingBox.y - bb.y)) : 0;
-    const padH = activeSlot ? Math.max(0, round(activeSlot.layout.boundingBox.x - bb.x)) : 0;
+    const padV = activeSlot ? Math.max(0, round(activeSlot.layout.boundingBox.y - bb.y) - bw) : 0;
+    const padH = activeSlot ? Math.max(0, round(activeSlot.layout.boundingBox.x - bb.x) - bw) : 0;
     const activeIdx = sorted.indexOf(activeSlot);
-    const symPadH = activeIdx === 0 ? padH : (activeIdx === n - 1 ? Math.max(0, round((bb.x + bb.width) - (activeSlot.layout.boundingBox.x + activeSlot.layout.boundingBox.width))) : 0);
+    const symPadH = activeIdx === 0 ? padH : (activeIdx === n - 1 ? Math.max(0, round((bb.x + bb.width) - (activeSlot.layout.boundingBox.x + activeSlot.layout.boundingBox.width)) - bw) : 0);
 
     node.type = 'Grid';
+    node.layout.height = { mode: 'fixed', value: bb.height };
     node.layout.padding = (padV > 0 || symPadH > 0) ? { top: padV, right: symPadH, bottom: padV, left: symPadH } : undefined;
     node.layout.rowGap = 0;
     node.layout.columnGap = 0;
@@ -825,7 +830,10 @@
     node.children = sorted.map(ch => {
       if (ch.type === 'Box' || ch.type === 'Row') {
         ch.layout.width = { mode: 'fill' };
-        if (activeSlot) ch.layout.minHeight = { mode: 'fixed', value: activeSlot.layout.boundingBox.height };
+        ch.layout.height = { mode: 'fill' };
+        delete ch.layout.minHeight;
+        delete ch.layout.minWidth;
+        delete ch.layout.maxWidth;
         return ch;
       }
       return makeVirtualContainer(`tab_slot_${virtualCounter++}`, 'Row', [ch], {
@@ -911,11 +919,11 @@
         const band = yBands[i];
         if (band.length === 1) {
           const single = band[0];
-          if (single.type === 'Divider' || single.type === 'Box' || single.type === 'Column' || single.type === 'Row') {
+          if (single.type === 'Divider' || single.type === 'Box' || single.type === 'Column' || single.type === 'Row' || single.type === 'Grid') {
             const threshold = single.type === 'Row' ? pBox.width * 0.85 : pBox.width * 0.78;
             if (single.layout.boundingBox.width >= threshold) {
               single.layout.width = { mode: 'fill' };
-              if (single.type !== 'Divider' && single.layout.responsive?.policy !== 'proportional') {
+              if (single.type !== 'Divider' && single.type !== 'Grid' && single.layout.responsive?.policy !== 'proportional') {
                 single.layout.height = { mode: 'hug' };
                 single.layout.minHeight = { mode: 'fixed', value: single.layout.boundingBox.height };
               }
@@ -960,7 +968,7 @@
               }
             }
           }
-          if (item.type === 'Row' && item.layout.justifyContent === 'space-between' && item.children?.length >= 2) {
+          if (item.type === 'Row' && item.layout.justifyContent === 'space-between' && !(item.layout.padding?.right > 0) && item.children?.length >= 2) {
             const lastChild = item.children[item.children.length - 1];
             const itemRight = lastChild.layout.boundingBox.x + lastChild.layout.boundingBox.width;
             const itemRightLimit = item.layout.width?.mode === 'fill' ? contentRight - (item.layout.margin?.right || 0) : contentRight;
@@ -990,7 +998,7 @@
     }
 
     // 3. Single Y band -> check Segmented Bar first, then project along X axis (Row)
-    if (tryRecognizeSegmentedBar(node)) {
+    if (tryRecognizeSegmentedBar(node, pBorderW)) {
       return node;
     }
 
