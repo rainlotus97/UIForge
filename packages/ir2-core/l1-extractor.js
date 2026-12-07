@@ -397,23 +397,21 @@
     let textIdx = 1, iconIdx = 1, imgIdx = 1, boxIdx = 1, divIdx = 1;
 
     function getBBoxTransformed(el) {
-      if (typeof el.getBBox !== 'function' || typeof rootSvg.getScreenCTM !== 'function' || typeof el.getScreenCTM !== 'function') {
+      if (typeof el.getBBox !== 'function' || typeof el.getScreenCTM !== 'function') {
         return null;
       }
       try {
         const bbox = el.getBBox();
-        const rootCtm = rootSvg.getScreenCTM();
         const elCtm = el.getScreenCTM();
-        if (!bbox || !rootCtm || !elCtm || (bbox.width === 0 && bbox.height === 0)) return null;
-        const m = rootCtm.inverse().multiply(elCtm);
+        if (!bbox || !elCtm || (bbox.width === 0 && bbox.height === 0)) return null;
         const pts = [
           { x: bbox.x, y: bbox.y },
           { x: bbox.x + bbox.width, y: bbox.y },
           { x: bbox.x, y: bbox.y + bbox.height },
           { x: bbox.x + bbox.width, y: bbox.y + bbox.height }
         ].map(p => ({
-          x: m.a * p.x + m.c * p.y + m.e,
-          y: m.b * p.x + m.d * p.y + m.f
+          x: elCtm.a * p.x + elCtm.c * p.y + elCtm.e - rootRect.left,
+          y: elCtm.b * p.x + elCtm.d * p.y + elCtm.f - rootRect.top
         }));
         const minX = Math.min(...pts.map(p => p.x));
         const minY = Math.min(...pts.map(p => p.y));

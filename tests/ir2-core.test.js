@@ -408,6 +408,7 @@ test('LayoutInfer preserves horizontal multi-section bar as flat Row and simulat
 
   const doc = LayoutInfer.buildIR2Document(mockL1);
   assert.equal(doc.root.type, 'Row');
+  assert.equal(doc.root.layout.maxWidth, undefined);
   assert.ok(doc.root.style?.border?.all);
   assert.ok(doc.root.children.length >= 7);
   // Check coordinate conservation: no section drifted due to space-between even distribution
@@ -416,4 +417,32 @@ test('LayoutInfer preserves horizontal multi-section bar as flat Row and simulat
     const curr = doc.root.children[i];
     assert.ok(curr.layout.boundingBox.x >= prev.layout.boundingBox.x + prev.layout.boundingBox.width - 2);
   }
+});
+
+test('L1Extractor.getBBoxTransformed converts viewBox user units into CSS pixels relative to rootRect', () => {
+  const pathEl = makeMockEl('path', { id: 'scaled_card', d: 'M0 0 H800 V100 H0 Z', fill: '#1E2538' }, [], { left: -10, top: 0, width: 440, height: 90 });
+  pathEl.getBBox = () => ({ x: 0, y: 0, width: 800, height: 100 });
+  pathEl.getScreenCTM = () => ({ a: 0.5, b: 0, c: 0, d: 0.5, e: 10, f: 20 });
+  const filterGroup = makeMockEl('g', { filter: 'url(#shadow)' }, [pathEl], { left: -10, top: 0, width: 440, height: 90 });
+  pathEl.parentNode = filterGroup;
+
+  const rootSvg = {
+    tagName: 'svg',
+    children: [filterGroup],
+    ownerDocument: {
+      defaultView: {
+        getComputedStyle: (el) => ({ display: 'block', visibility: 'visible', opacity: '1', fill: el.getAttribute('fill') || 'none' }),
+        XMLSerializer: class { serializeToString() { return '<path/>'; } }
+      }
+    },
+    getAttribute(k) { return k === 'width' ? '400' : k === 'height' ? '50' : k === 'viewBox' ? '0 0 800 100' : null; },
+    getBoundingClientRect() { return { left: 10, top: 20, width: 400, height: 50 }; },
+    querySelectorAll() { return []; },
+    querySelector() { return null; }
+  };
+
+  const scene = L1Extractor.extractL1Scene(rootSvg);
+  const card = scene.flatNodes.find(n => n.type === 'Box');
+  assert.ok(card);
+  assert.deepEqual(card.boundingBox, { x: 0, y: 0, width: 400, height: 50 });
 });

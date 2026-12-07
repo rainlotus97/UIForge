@@ -1057,7 +1057,7 @@
       node.layout.alignItems = rowBuilt.layout.alignItems;
       if (rowBuilt.layout.justifyContent) node.layout.justifyContent = rowBuilt.layout.justifyContent;
       if (rowBuilt.layout.gap !== undefined) node.layout.gap = rowBuilt.layout.gap;
-      node.layout.maxWidth = { mode: 'percent', value: 100 };
+      if (!isRoot) node.layout.maxWidth = { mode: 'percent', value: 100 };
 
       overlays.forEach((ov, idx) => applyFloatingAnchor(ov, pBox, 10 + idx));
       if (overlays.length > 0) node.layout.position = 'relative';
