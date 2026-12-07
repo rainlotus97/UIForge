@@ -566,27 +566,44 @@
     const gridBox = unionBox(runBands.flat().map(n => n.layout.boundingBox));
     const contentLeft = trackMeta[0].startX;
     const contentWidth = Math.max(1, (parentBox.x + parentBox.width) - contentLeft - (contentLeft - parentBox.x));
+    const colGap = colCount >= 2 ? Math.min(16, Math.max(8, round(trackMeta[1].startX - trackMeta[0].maxX))) : 16;
+    const availForTracks = Math.max(1, contentWidth - (colCount - 1) * colGap);
 
     const colShares = [];
     for (let c = 0; c < colCount; c++) {
       const start = trackMeta[c].startX;
       const end = c < colCount - 1 ? trackMeta[c + 1].startX : contentLeft + contentWidth;
-      colShares.push(Math.max(0.15, (end - start) / contentWidth));
+      const trackSpan = c < colCount - 1 ? Math.max(1, (end - start) - colGap) : Math.max(1, end - start);
+      colShares.push(Math.max(0.15, trackSpan / availForTracks));
     }
 
     const avgShare = 1 / colCount;
-    const isNearEqual = colShares.every(s => Math.abs(s - avgShare) <= 0.1);
+    const isNearEqual = colShares.every(s => Math.abs(s - avgShare) <= 0.035);
     const templateColumns = isNearEqual
       ? Array.from({ length: colCount }, () => '1fr')
       : colShares.map(s => `${Math.max(15, round(s * 100))}fr`);
 
     const rowGaps = computeGaps(semanticRows.map(r => r.box), 'y', 'height');
-    const avgRowGap = rowGaps.length > 0 ? round(rowGaps.reduce((s, v) => s + v, 0) / rowGaps.length) : 14;
-
-    const colGap = colCount >= 2 ? Math.min(16, Math.max(8, round(trackMeta[1].startX - trackMeta[0].maxX))) : 16;
+    let avgRowGap = 14;
+    if (rowGaps.length > 0) {
+      const minRowGap = Math.max(0, Math.min(...rowGaps));
+      const maxRowGap = Math.max(...rowGaps);
+      if (maxRowGap - minRowGap > 4) {
+        avgRowGap = round(minRowGap);
+        for (let r = 1; r < semanticRows.length; r++) {
+          const extra = round(rowGaps[r - 1] - avgRowGap);
+          if (extra > 1) {
+            semanticRows[r].extraTopMargin = extra;
+          }
+        }
+      } else {
+        avgRowGap = Math.max(0, round(rowGaps.reduce((s, v) => s + v, 0) / rowGaps.length));
+      }
+    }
 
     const gridChildren = [];
     for (const row of semanticRows) {
+      const rowExtraTop = row.extraTopMargin || 0;
       for (let c = 0; c < colCount; c++) {
         const cell = row.cells[c];
         if (cell) {
@@ -594,12 +611,22 @@
           if (cell.type === 'Box' && !cell.children?.length) {
             cell.layout.width = { mode: 'fill' };
           }
+          if (rowExtraTop > 0) {
+            cell.layout.margin = {
+              ...(cell.layout.margin || { top: 0, right: 0, bottom: 0, left: 0 }),
+              top: (cell.layout.margin?.top || 0) + rowExtraTop
+            };
+          }
           gridChildren.push(cell);
         } else {
           gridChildren.push({
             id: `spacer_${virtualCounter++}`,
             type: 'Spacer',
-            layout: { boundingBox: { x: trackMeta[c].startX, y: row.box.y, width: 1, height: 1 }, responsive: { policy: 'fluid' } },
+            layout: {
+              boundingBox: { x: trackMeta[c].startX, y: row.box.y, width: 1, height: 1 },
+              ...(rowExtraTop > 0 ? { margin: { top: rowExtraTop, right: 0, bottom: 0, left: 0 } } : {}),
+              responsive: { policy: 'fluid' }
+            },
             meta: { renderMode: 'native' }
           });
         }
@@ -840,15 +867,29 @@
       if (crossAlign === 'start' || crossAlign === 'stretch') {
         for (const item of finalItems) {
           const dx = round(item.layout.boundingBox.x - contentLeft);
-          if (dx > 3 && item.layout.width?.mode !== 'fill') {
-            item.layout.margin = { ...(item.layout.margin || { top: 0, right: 0, bottom: 0, left: 0 }), left: dx };
+          const dr = round(contentRight - (item.layout.boundingBox.x + item.layout.boundingBox.width));
+          if (item.layout.width?.mode !== 'fill') {
+            if (dx > 3) {
+              item.layout.margin = { ...(item.layout.margin || { top: 0, right: 0, bottom: 0, left: 0 }), left: dx };
+            }
+          } else {
+            if (dx > 3) {
+              item.layout.margin = { ...(item.layout.margin || { top: 0, right: 0, bottom: 0, left: 0 }), left: dx };
+            }
+            if (dr > 3) {
+              const rInset = item.type === 'Grid' ? (dx > 3 ? Math.min(dr, dx) : 0) : dr;
+              if (rInset > 3) {
+                item.layout.margin = { ...(item.layout.margin || { top: 0, right: 0, bottom: 0, left: 0 }), right: rInset };
+              }
+            }
           }
           if (item.type === 'Row' && item.layout.justifyContent === 'space-between' && item.children?.length >= 2) {
             const lastChild = item.children[item.children.length - 1];
             const itemRight = lastChild.layout.boundingBox.x + lastChild.layout.boundingBox.width;
-            const dr = round(contentRight - itemRight);
-            if (dr > 3 && dr <= 32) {
-              lastChild.layout.margin = { ...(lastChild.layout.margin || { top: 0, right: 0, bottom: 0, left: 0 }), right: dr };
+            const itemRightLimit = item.layout.width?.mode === 'fill' ? contentRight - (item.layout.margin?.right || 0) : contentRight;
+            const drChild = round(itemRightLimit - itemRight);
+            if (drChild > 3 && drChild <= 32) {
+              lastChild.layout.margin = { ...(lastChild.layout.margin || { top: 0, right: 0, bottom: 0, left: 0 }), right: drChild };
             }
           }
         }

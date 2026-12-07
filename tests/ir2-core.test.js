@@ -154,3 +154,80 @@ test('VlmBridge generic stress mutator and state diff', () => {
   assert.equal(statePatch.patches.length, 1);
   assert.equal(statePatch.patches[0].text.content, '航速：24kn');
 });
+
+test('L1Extractor parses compact outlined text <g> and pill <g> as Text instead of Vector', () => {
+  const dText = 'M20 20 L22 20 L22 32 Z M26 20 Q30 20 30 26 Z M34 20 L38 20 L38 32 Z';
+  const innerPath = makeMockEl('path', { d: dText, fill: '#FFFFFF' }, [], { left: 25, top: 18, width: 55, height: 14 });
+  const textGroup = makeMockEl('g', {}, [innerPath], { left: 25, top: 18, width: 55, height: 14 });
+
+  const pillRect = makeMockEl('rect', { x: 102, y: 18, width: 41, height: 24, rx: 12, fill: '#00B42A' }, [], { left: 102, top: 18, width: 41, height: 24 });
+  const pillTextPath = makeMockEl('path', { d: dText, fill: '#FFFFFF' }, [], { left: 110, top: 25, width: 23, height: 11 });
+  const pillTextGroup = makeMockEl('g', {}, [pillTextPath], { left: 110, top: 25, width: 23, height: 11 });
+  const pillGroup = makeMockEl('g', {}, [pillRect, pillTextGroup], { left: 102, top: 18, width: 41, height: 24 });
+
+  const rootSvg = {
+    tagName: 'svg',
+    children: [textGroup, pillGroup],
+    ownerDocument: {
+      defaultView: {
+        getComputedStyle: (el) => {
+          if (el === pillRect) return { display: 'block', visibility: 'visible', opacity: '1', fill: '#00B42A' };
+          return { display: 'block', visibility: 'visible', opacity: '1', fill: '#FFFFFF' };
+        },
+        XMLSerializer: class { serializeToString() { return '<g/>'; } }
+      }
+    },
+    getAttribute(k) { return k === 'width' ? '400' : k === 'height' ? '100' : null; },
+    getBoundingClientRect() { return { left: 0, top: 0, width: 400, height: 100 }; },
+    querySelectorAll() { return []; },
+    querySelector() { return null; }
+  };
+
+  const scene = L1Extractor.extractL1Scene(rootSvg);
+  const texts = scene.flatNodes.filter(n => n.type === 'Text');
+  const boxes = scene.flatNodes.filter(n => n.type === 'Box');
+  assert.equal(texts.length, 2);
+  assert.equal(boxes.length, 1);
+  assert.equal(scene.flatNodes.filter(n => n.type === 'Vector').length, 0);
+});
+
+test('LayoutInfer preserves heterogeneous Grid row gaps and indents metric value under label', () => {
+  const mockL1 = {
+    viewport: { x: 0, y: 0, width: 400, height: 260 },
+    assets: { svg_a: { id: 'svg_a', kind: 'svg', content: '<svg/>', intrinsicSize: { width: 12, height: 14 } } },
+    flatNodes: [
+      { id: 'card', type: 'Box', boundingBox: { x: 0, y: 0, width: 400, height: 260 }, style: { fills: [{ type: 'solid', color: { value: '#111827' } }] } },
+      // Row 1: Metric Icon + Label + Value indented under Label (x=47)
+      { id: 'ic1', type: 'Vector', boundingBox: { x: 25, y: 88, width: 12, height: 14 }, media: { assetId: 'svg_a' } },
+      { id: 'lbl1', type: 'Text', boundingBox: { x: 47, y: 88, width: 55, height: 13 }, text: { content: '会遇态势', style: { fontSize: 13, fill: { type: 'solid', color: { value: '#FFF' } } } } },
+      { id: 'ic2', type: 'Vector', boundingBox: { x: 226, y: 89, width: 10, height: 11 }, media: { assetId: 'svg_a' } },
+      { id: 'lbl2', type: 'Text', boundingBox: { x: 247, y: 90, width: 33, height: 11 }, text: { content: 'MMSI', style: { fontSize: 13, fill: { type: 'solid', color: { value: '#FFF' } } } } },
+      { id: 'val1', type: 'Text', boundingBox: { x: 47, y: 109, width: 78, height: 19 }, text: { content: '交叉相遇', style: { fontSize: 18, fill: { type: 'solid', color: { value: '#FFF' } } } } },
+      { id: 'val2', type: 'Text', boundingBox: { x: 247, y: 111, width: 107, height: 15 }, text: { content: '412468180', style: { fontSize: 18, fill: { type: 'solid', color: { value: '#FFF' } } } } },
+      // Row 2: 12px below Row 1 (y=140, since 109+19=128 -> gap=12)
+      { id: 'ic3', type: 'Vector', boundingBox: { x: 26, y: 140, width: 11, height: 11 }, media: { assetId: 'svg_a' } },
+      { id: 'lbl3', type: 'Text', boundingBox: { x: 46, y: 140, width: 55, height: 13 }, text: { content: '相对方位', style: { fontSize: 13, fill: { type: 'solid', color: { value: '#FFF' } } } } },
+      { id: 'ic4', type: 'Vector', boundingBox: { x: 226, y: 140, width: 10, height: 13 }, media: { assetId: 'svg_a' } },
+      { id: 'lbl4', type: 'Text', boundingBox: { x: 246, y: 140, width: 27, height: 13 }, text: { content: '距离', style: { fontSize: 13, fill: { type: 'solid', color: { value: '#FFF' } } } } },
+      // Row 3: 40px below Row 2 (y=193, since 140+13=153 -> gap=40)
+      { id: 'ic5', type: 'Vector', boundingBox: { x: 26, y: 193, width: 10, height: 13 }, media: { assetId: 'svg_a' } },
+      { id: 'lbl5', type: 'Text', boundingBox: { x: 47, y: 194, width: 25, height: 11 }, text: { content: 'CPA', style: { fontSize: 13, fill: { type: 'solid', color: { value: '#FFF' } } } } },
+      { id: 'ic6', type: 'Vector', boundingBox: { x: 225, y: 193, width: 12, height: 12 }, media: { assetId: 'svg_a' } },
+      { id: 'lbl6', type: 'Text', boundingBox: { x: 246, y: 194, width: 33, height: 11 }, text: { content: 'TCPA', style: { fontSize: 13, fill: { type: 'solid', color: { value: '#FFF' } } } } }
+    ]
+  };
+
+  const doc = LayoutInfer.buildIR2Document(mockL1);
+  const grid = doc.root.children.find(c => c.type === 'Grid');
+  assert.ok(grid);
+  assert.equal(grid.layout.rowGap, 12);
+  // First two cells are metric_indented (Row(Vector, Column(Label, Value)))
+  assert.equal(grid.children[0].type, 'Row');
+  assert.equal(grid.children[0].children[0].id, 'ic1');
+  assert.equal(grid.children[0].children[1].type, 'Column');
+  assert.equal(grid.children[0].children[1].children[0].id, 'lbl1');
+  assert.equal(grid.children[0].children[1].children[1].id, 'val1');
+  // Row 3 cells (index 4 and 5) preserve extra 28px top margin (40 - 12 = 28)
+  assert.equal(grid.children[4].layout.margin?.top, 28);
+  assert.equal(grid.children[5].layout.margin?.top, 28);
+});

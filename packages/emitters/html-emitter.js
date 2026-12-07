@@ -258,6 +258,9 @@
             if (parentType === 'Row') {
               styles.flex = `${L.width.weight || 1} 1 0%`;
               styles.minWidth = '0px';
+            } else if (L.margin && (L.margin.left || L.margin.right)) {
+              styles.width = 'auto';
+              styles.alignSelf = 'stretch';
             } else {
               styles.width = '100%';
               styles.alignSelf = 'stretch';

@@ -409,10 +409,5 @@
     };
   });
 
-  // Auto-load first fixture on startup for instant visualization
-  if (ns.BuiltInFixtures && ns.BuiltInFixtures['ship-card.svg']) {
-    els.selFixture.value = 'ship-card.svg';
-    els.svgInput.value = ns.BuiltInFixtures['ship-card.svg'];
-    runPipeline();
-  }
+  // Keep workbench empty by default; user can load sample fixtures or paste SVG manually
 })(window.IR2);

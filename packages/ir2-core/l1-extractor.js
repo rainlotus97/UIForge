@@ -223,7 +223,7 @@
     };
   }
 
-  function isCompactVectorGroup(el, box, layerName) {
+  function isCompactVectorGroup(el, box, layerName, getBoxFn) {
     if (box.width <= 0 || box.height <= 0 || box.width > 64 || box.height > 64) return false;
     if (layerName && INTERACTIVE_OR_CONTAINER_RE.test(layerName)) return false;
     if (layerName && ICON_NAME_RE.test(layerName)) return true;
@@ -232,7 +232,19 @@
     const descendants = Array.from(el.querySelectorAll('*'));
     const hasText = descendants.some(d => d.tagName.toLowerCase() === 'text' || d.tagName.toLowerCase() === 'foreignobject');
     if (hasText) return false;
-    // If it contains only vector shapes (or at most 1 small decorative rect + paths)
+
+    for (const d of descendants) {
+      const dt = d.tagName.toLowerCase();
+      if (dt === 'rect') {
+        const rb = getBoxFn ? getBoxFn(d) : { width: parseFloat(d.getAttribute('width') || '0'), height: parseFloat(d.getAttribute('height') || '0') };
+        if (rb.width >= 24 && rb.height >= 16) return false;
+      }
+      if (dt === 'path') {
+        const pb = getBoxFn ? getBoxFn(d) : box;
+        if (isOutlinedTextPath(d.getAttribute('d') || '', pb)) return false;
+      }
+    }
+
     const primitives = descendants.filter(d => !IGNORE_TAGS.has(d.tagName.toLowerCase()) && d.tagName.toLowerCase() !== 'g');
     const nonRectCount = primitives.filter(d => d.tagName.toLowerCase() !== 'rect').length;
     return primitives.length >= 1 && nonRectCount >= 1;
@@ -304,26 +316,8 @@
       const box = getBox(el);
       const layerName = el.getAttribute('id') || el.getAttribute('data-name') || undefined;
 
-      // 1. <g> container: preserve opacity / filter / mix-blend-mode / clip-path / groupName
+      // 1. <g> container: check single outlined text <path> BEFORE compact vector group
       if (tag === 'g' || tag === 'svg') {
-        if (tag === 'g' && isCompactVectorGroup(el, box, layerName)) {
-          const id = `icon_${iconIdx++}`;
-          const xml = serializeSvgFragment(el, rootSvg, inheritedCtx.opacity);
-          recordRaw(id, el, box, { kind: 'vector_group', groupId: inheritedCtx.groupId });
-          flatItems.push({
-            id,
-            name: layerName,
-            type: 'Vector',
-            boundingBox: box,
-            _xmlParts: [xml],
-            _rawIds: [id],
-            _groupId: inheritedCtx.groupId || layerName,
-            unparsedEffects: []
-          });
-          return;
-        }
-
-        // Single outlined text path inside <g>
         if (tag === 'g' && !el.getAttribute('clip-path') && el.children.length === 1 && el.children[0].tagName.toLowerCase() === 'path') {
           const p = el.children[0];
           const pCs = getComputedStyleSafe(p);
@@ -354,6 +348,23 @@
             });
             return;
           }
+        }
+
+        if (tag === 'g' && isCompactVectorGroup(el, box, layerName, getBox)) {
+          const id = `icon_${iconIdx++}`;
+          const xml = serializeSvgFragment(el, rootSvg, inheritedCtx.opacity);
+          recordRaw(id, el, box, { kind: 'vector_group', groupId: inheritedCtx.groupId });
+          flatItems.push({
+            id,
+            name: layerName,
+            type: 'Vector',
+            boundingBox: box,
+            _xmlParts: [xml],
+            _rawIds: [id],
+            _groupId: inheritedCtx.groupId || layerName,
+            unparsedEffects: []
+          });
+          return;
         }
 
         // Compute inherited context for children
