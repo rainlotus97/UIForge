@@ -1,0 +1,14 @@
+{
+  "name": "ir2-workbench",
+  "version": "2.2.0",
+  "description": "IR2 Cross-Platform UI Node Tree Engine, Emitters (HTML/ArkUI), and Closed-Loop Verifier",
+  "private": true,
+  "scripts": {
+    "dev": "node scripts/serve.js",
+    "test": "node --test tests/*.test.js",
+    "verify:web": "node packages/verifier/run-web-verify.js"
+  },
+  "devDependencies": {
+    "playwright-core": "^1.65.2"
+  }
+}

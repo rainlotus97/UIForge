@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="400" height="310" viewBox="0 0 400 310" fill="none">
+  <defs>
+    <linearGradient id="bannerGrad" x1="0" y1="0" x2="1" y2="1" gradientTransform="rotate(25 0.5 0.5)">
+      <stop offset="0%" stop-color="#0F172A"/>
+      <stop offset="100%" stop-color="#1E3A8A"/>
+    </linearGradient>
+    <radialGradient id="glowGrad" cx="0.8" cy="0.2" r="0.6">
+      <stop offset="0%" stop-color="#38BDF8" stop-opacity="0.35"/>
+      <stop offset="100%" stop-color="#38BDF8" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+
+  <rect id="dash_root" x="0" y="0" width="400" height="310" rx="18" fill="#0B1120" stroke="#1E293B" stroke-width="1"/>
+
+  <!-- Proportional Hero Banner with Floating Corner Badge -->
+  <rect id="hero_banner" x="16" y="16" width="368" height="120" rx="12" fill="url(#bannerGrad)" stroke="#2563EB" stroke-opacity="0.4" stroke-width="1"/>
+  <rect id="hero_glow" x="16" y="16" width="368" height="120" rx="12" fill="url(#glowGrad)"/>
+  <text id="hero_title" x="32" y="54" fill="#FFFFFF" font-family="sans-serif" font-size="18" font-weight="600">东海航区态势总览</text>
+  <text id="hero_subtitle" x="32" y="80" fill="#CBD5E1" font-family="sans-serif" font-size="13">当前区域气象良好，共监测到 128 艘在航目标</text>
+  <text id="hero_update" x="32" y="114" fill="#93C5FD" font-family="sans-serif" font-size="12">最后更新：16:30:00</text>
+
+  <!-- Floating Corner Badge overlapping hero_banner top-right -->
+  <rect id="badge_live" x="314" y="24" width="58" height="22" rx="11" fill="#EF4444"/>
+  <text id="badge_live_text" x="328" y="39" fill="#FFFFFF" font-family="sans-serif" font-size="11" font-weight="600">LIVE</text>
+
+  <!-- 3-Column KPI Grid -->
+  <rect id="kpi_card_1" x="16" y="152" width="114" height="82" rx="10" fill="#111827" stroke="#1F2937" stroke-width="1"/>
+  <text id="kpi_lbl_1" x="28" y="178" fill="#9CA3AF" font-family="sans-serif" font-size="12">在航船舶</text>
+  <text id="kpi_val_1" x="28" y="212" fill="#F9FAFB" font-family="sans-serif" font-size="22" font-weight="700">128</text>
+
+  <rect id="kpi_card_2" x="143" y="152" width="114" height="82" rx="10" fill="#111827" stroke="#1F2937" stroke-width="1"/>
+  <text id="kpi_lbl_2" x="155" y="178" fill="#9CA3AF" font-family="sans-serif" font-size="12">风险会遇</text>
+  <text id="kpi_val_2" x="155" y="212" fill="#F59E0B" font-family="sans-serif" font-size="22" font-weight="700">3</text>
+
+  <rect id="kpi_card_3" x="270" y="152" width="114" height="82" rx="10" fill="#111827" stroke="#1F2937" stroke-width="1"/>
+  <text id="kpi_lbl_3" x="282" y="178" fill="#9CA3AF" font-family="sans-serif" font-size="12">平均航速</text>
+  <text id="kpi_val_3" x="282" y="212" fill="#38BDF8" font-family="sans-serif" font-size="22" font-weight="700">14.2</text>
+
+  <!-- Footer Action Row -->
+  <text id="footer_notice" x="16" y="274" fill="#94A3B8" font-family="sans-serif" font-size="13">数据来源：AIS 融合基站与岸基雷达协同追踪</text>
+  <rect id="btn_export" x="298" y="252" width="86" height="36" rx="8" fill="#2563EB"/>
+  <text id="btn_export_text" x="317" y="275" fill="#FFFFFF" font-family="sans-serif" font-size="13" font-weight="500">导出报告</text>
+</svg>

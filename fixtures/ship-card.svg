@@ -1,0 +1,89 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="375" height="332" viewBox="0 0 375 332" fill="none">
+  <defs>
+    <linearGradient id="cardBg" x1="0" y1="0" x2="375" y2="332" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#132238" stop-opacity="0.92"/>
+      <stop offset="100%" stop-color="#0B1524" stop-opacity="0.96"/>
+    </linearGradient>
+    <linearGradient id="cardBorder" x1="0" y1="0" x2="375" y2="332" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38BDF8" stop-opacity="0.7"/>
+      <stop offset="50%" stop-color="#818CF8" stop-opacity="0.3"/>
+      <stop offset="100%" stop-color="#38BDF8" stop-opacity="0.15"/>
+    </linearGradient>
+    <linearGradient id="paint0_linear" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#38BDF8"/>
+      <stop offset="100%" stop-color="#0284C7"/>
+    </linearGradient>
+    <linearGradient id="paint0_linear_2" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#F59E0B"/>
+      <stop offset="100%" stop-color="#EF4444"/>
+    </linearGradient>
+    <clipPath id="cardClip">
+      <rect x="0" y="0" width="375" height="332" rx="16"/>
+    </clipPath>
+  </defs>
+
+  <g id="ship_card_root" clip-path="url(#cardClip)">
+    <foreignObject x="0" y="0" width="375" height="332">
+      <div xmlns="http://www.w3.org/1999/xhtml" style="width:100%;height:100%;backdrop-filter:blur(12px);"></div>
+    </foreignObject>
+    <rect id="card_surface" x="0" y="0" width="375" height="332" rx="16" fill="url(#cardBg)"/>
+    <rect id="card_stroke" x="0.75" y="0.75" width="373.5" height="330.5" rx="15.25" stroke="url(#cardBorder)" stroke-width="1.5"/>
+
+    <!-- Header Row -->
+    <g id="header_row">
+      <text id="ship_name" x="20" y="38" fill="#F8FAFC" font-family="sans-serif" font-size="20" font-weight="600">友联6</text>
+      <rect id="status_pill" x="90" y="18" width="52" height="24" rx="12" fill="#0EA5E9" fill-opacity="0.18" stroke="#38BDF8" stroke-width="1"/>
+      <text id="status_text" x="104" y="34" fill="#38BDF8" font-family="sans-serif" font-size="12" font-weight="500">在航</text>
+
+      <!-- Close icon using colliding local gradient id test via grouped vector -->
+      <g id="icon_close" opacity="0.85">
+        <rect x="331" y="18" width="24" height="24" rx="6" fill="#1E293B"/>
+        <path d="M338 25L348 35M348 25L338 35" stroke="#94A3B8" stroke-width="1.8" stroke-linecap="round"/>
+      </g>
+    </g>
+
+    <!-- Timestamp (standalone outlined text path regression test for pBox fix) -->
+    <path id="outlined_timestamp" d="M20 52 L22 52 L22 64 L20 64 Z M28 52 Q32 52 32 58 Q32 64 28 64 Z M38 52 L44 52 L44 64 L38 64 Z M50 52 Q56 52 56 58 Q56 64 50 64 Z M64 52 L72 52 L72 64 L64 64 Z M80 52 Q86 52 86 58 Q86 64 80 64 Z M94 52 L110 52 L110 64 L94 64 Z" fill="#94A3B8"/>
+
+    <line id="header_divider" x1="20" y1="80" x2="355" y2="80" stroke="#334155" stroke-width="1"/>
+
+    <!-- 2-Column Metric Grid -->
+    <g id="icon_encounter">
+      <circle cx="28" cy="105" r="8" fill="url(#paint0_linear)"/>
+      <path d="M25 105L28 102L31 105L28 108Z" fill="#FFFFFF"/>
+    </g>
+    <text id="label_encounter" x="42" y="110" fill="#94A3B8" font-family="sans-serif" font-size="13">会遇态势</text>
+    <text id="val_encounter" x="42" y="134" fill="#F8FAFC" font-family="sans-serif" font-size="18" font-weight="600">交叉相遇</text>
+
+    <g id="icon_mmsi">
+      <circle cx="204" cy="105" r="8" fill="url(#paint0_linear_2)"/>
+      <path d="M201 105H207" stroke="#FFFFFF" stroke-width="1.6"/>
+    </g>
+    <text id="label_mmsi" x="218" y="110" fill="#94A3B8" font-family="sans-serif" font-size="13">MMSI</text>
+    <text id="val_mmsi" x="218" y="134" fill="#F8FAFC" font-family="sans-serif" font-size="18" font-weight="600">412468180</text>
+
+    <g id="icon_dist">
+      <rect x="20" y="156" width="16" height="16" rx="4" fill="#1E3A5F"/>
+      <path d="M24 164H32" stroke="#38BDF8" stroke-width="1.5"/>
+    </g>
+    <text id="label_dist" x="42" y="169" fill="#94A3B8" font-family="sans-serif" font-size="13">距离</text>
+    <text id="val_dist" x="42" y="193" fill="#38BDF8" font-family="sans-serif" font-size="17" font-weight="600">1.42 nm</text>
+
+    <g id="icon_cpa">
+      <rect x="196" y="156" width="16" height="16" rx="4" fill="#1E3A5F"/>
+      <path d="M200 164H208M204 160V168" stroke="#F59E0B" stroke-width="1.5"/>
+    </g>
+    <text id="label_cpa" x="218" y="169" fill="#94A3B8" font-family="sans-serif" font-size="13">CPA</text>
+    <text id="val_cpa" x="218" y="193" fill="#F59E0B" font-family="sans-serif" font-size="17" font-weight="600">0.35 nm</text>
+
+    <line id="mid_divider" x1="20" y1="212" x2="355" y2="212" stroke="#334155" stroke-width="1"/>
+
+    <!-- KV Details Section -->
+    <text id="kv_speed" x="20" y="238" fill="#E2E8F0" font-family="sans-serif" font-size="14">航速：13.4kn</text>
+    <text id="kv_cog" x="196" y="238" fill="#E2E8F0" font-family="sans-serif" font-size="14">COG：67.6°</text>
+    <text id="kv_lon" x="20" y="268" fill="#E2E8F0" font-family="sans-serif" font-size="14">经度：121°28'45"E</text>
+    <text id="kv_lat" x="196" y="268" fill="#E2E8F0" font-family="sans-serif" font-size="14">纬度：31°14'18"N</text>
+    <text id="kv_ship" x="20" y="298" fill="#E2E8F0" font-family="sans-serif" font-size="14">本船：直航船</text>
+    <text id="kv_hdg" x="196" y="298" fill="#E2E8F0" font-family="sans-serif" font-size="14">HDG：178.5°</text>
+  </g>
+</svg>

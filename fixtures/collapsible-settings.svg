@@ -1,0 +1,49 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="375" height="320" viewBox="0 0 375 320" fill="none">
+  <defs>
+    <linearGradient id="hdrGrad" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#4F46E5"/>
+      <stop offset="100%" stop-color="#06B6D4"/>
+    </linearGradient>
+  </defs>
+
+  <rect id="settings_card" x="0" y="0" width="375" height="320" rx="16" fill="#111827" stroke="#1F2937" stroke-width="1"/>
+
+  <!-- Profile Header with Circle Avatar & Multi-style tspan -->
+  <g id="profile_row" opacity="0.96">
+    <circle id="avatar_bg" cx="40" cy="40" r="20" fill="url(#hdrGrad)"/>
+    <text id="profile_title" x="72" y="34" fill="#F9FAFB" font-family="sans-serif" font-size="16" font-weight="600">
+      <tspan>航行告警设置 </tspan>
+      <tspan fill="#38BDF8" font-size="12" font-weight="500">PRO</tspan>
+    </text>
+    <text id="profile_sub" x="72" y="54" fill="#9CA3AF" font-family="sans-serif" font-size="12">实时监测会遇风险与偏航状态</text>
+  </g>
+
+  <line id="sep_top" x1="20" y1="74" x2="355" y2="74" stroke="#1F2937" stroke-width="1"/>
+
+  <!-- Switch Row -->
+  <text id="lbl_alerts" x="20" y="102" fill="#F3F4F6" font-family="sans-serif" font-size="14" font-weight="500">自动碰撞预警</text>
+  <g id="switch_alerts">
+    <rect id="switch_track" x="311" y="84" width="44" height="24" rx="12" fill="#10B981"/>
+    <circle id="switch_thumb" cx="343" cy="96" r="9" fill="#FFFFFF"/>
+  </g>
+
+  <!-- Tightly coupled sub-caption (6px gap vs 20px gap below -> tests heterogeneous gap) -->
+  <text id="desc_alerts" x="20" y="122" fill="#9CA3AF" font-family="sans-serif" font-size="12">当 CPA 低于安全阈值时自动弹出音频与卡片提醒</text>
+
+  <line id="sep_mid" x1="20" y1="146" x2="355" y2="146" stroke="#1F2937" stroke-width="1"/>
+
+  <!-- Collapsible Header -->
+  <g id="trigger_details">
+    <text id="lbl_details" x="20" y="176" fill="#F9FAFB" font-family="sans-serif" font-size="14" font-weight="600">高级参数阈值</text>
+    <g id="icon_chevron">
+      <path d="M337 168L343 174L349 168" stroke="#9CA3AF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+    </g>
+  </g>
+
+  <!-- Collapsible Body -->
+  <rect id="section_details" x="20" y="194" width="335" height="106" rx="10" fill="#1F2937" stroke="#374151" stroke-width="1"/>
+  <text id="kv_cpa_limit" x="34" y="220" fill="#E5E7EB" font-family="sans-serif" font-size="13">安全 CPA：0.50 nm</text>
+  <text id="kv_tcpa_limit" x="196" y="220" fill="#E5E7EB" font-family="sans-serif" font-size="13">预警 TCPA：12 min</text>
+  <text id="kv_mode" x="34" y="250" fill="#E5E7EB" font-family="sans-serif" font-size="13">通知策略：强提醒弹窗</text>
+  <text id="kv_note" x="34" y="280" fill="#9CA3AF" font-family="sans-serif" font-size="12">备注：夜间航行自动切换为低亮度护眼警告模式</text>
+</svg>

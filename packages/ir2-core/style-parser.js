@@ -1,0 +1,520 @@
+(function (root, factory) {
+  const utils = typeof module === 'object' && module.exports
+    ? require('./utils')
+    : root.IR2.Utils;
+  const api = factory(utils);
+  if (typeof module === 'object' && module.exports) {
+    module.exports = api;
+  }
+  if (root) {
+    root.IR2 = root.IR2 || {};
+    root.IR2.StyleParser = api;
+  }
+})(typeof globalThis !== 'undefined' ? globalThis : window, function (Utils) {
+  const { normalizeColor, round, shortHash } = Utils;
+
+  const SUPPORTED_BLEND_MODES = new Set([
+    'normal', 'multiply', 'screen', 'overlay', 'darken', 'lighten',
+    'color-dodge', 'color-burn', 'hard-light', 'soft-light',
+    'difference', 'exclusion', 'hue', 'saturation', 'color', 'luminosity'
+  ]);
+
+  function queryDefByUrl(rootSvg, rawValue) {
+    if (!rawValue || !rootSvg) return null;
+    const m = String(rawValue).match(/url\(["']?#([^"')]+)["']?\)/);
+    if (!m) return null;
+    const id = m[1];
+    try {
+      if (typeof CSS !== 'undefined' && typeof CSS.escape === 'function') {
+        return rootSvg.querySelector('#' + CSS.escape(id));
+      }
+      return rootSvg.querySelector(`[id="${id.replace(/"/g, '\\"')}"]`);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function parseStopOffset(raw) {
+    if (!raw) return 0;
+    const s = String(raw).trim();
+    if (s.endsWith('%')) return round(parseFloat(s) / 100, 4);
+    return round(parseFloat(s) || 0, 4);
+  }
+
+  function parseCoordValue(raw, fallback, refSpan = 1) {
+    if (raw === null || raw === undefined || raw === '') return fallback;
+    const s = String(raw).trim();
+    if (s.endsWith('%')) return parseFloat(s) / 100;
+    const n = parseFloat(s);
+    if (!Number.isFinite(n)) return fallback;
+    return refSpan > 0 ? n / refSpan : n;
+  }
+
+  function applyTransformStrToPoint(pt, transformStr) {
+    if (!transformStr) return pt;
+    let { x, y } = pt;
+    const regex = /(matrix|translate|scale|rotate)\(([^)]+)\)/gi;
+    let m;
+    while ((m = regex.exec(transformStr)) !== null) {
+      const fn = m[1].toLowerCase();
+      const nums = m[2].split(/[\s,]+/).map(Number).filter(Number.isFinite);
+      if (fn === 'matrix' && nums.length === 6) {
+        const [a, b, c, d, e, f] = nums;
+        const nx = a * x + c * y + e;
+        const ny = b * x + d * y + f;
+        x = nx; y = ny;
+      } else if (fn === 'translate' && nums.length >= 1) {
+        x += nums[0];
+        y += nums[1] || 0;
+      } else if (fn === 'scale' && nums.length >= 1) {
+        x *= nums[0];
+        y *= (nums[1] ?? nums[0]);
+      } else if (fn === 'rotate' && nums.length >= 1) {
+        const rad = (nums[0] * Math.PI) / 180;
+        const cx = nums[1] || 0;
+        const cy = nums[2] || 0;
+        const dx = x - cx;
+        const dy = y - cy;
+        x = cx + dx * Math.cos(rad) - dy * Math.sin(rad);
+        y = cy + dx * Math.sin(rad) + dy * Math.cos(rad);
+      }
+    }
+    return { x, y };
+  }
+
+  /** Parse <linearGradient> into IR2 linearGradient Paint */
+  function parseLinearGradient(gradEl, fillOpacity = 1, targetBox = null) {
+    const units = gradEl.getAttribute('gradientUnits') || 'objectBoundingBox';
+    const isUserSpace = units === 'userSpaceOnUse';
+    const w = isUserSpace && targetBox && targetBox.width > 0 ? targetBox.width : 1;
+    const h = isUserSpace && targetBox && targetBox.height > 0 ? targetBox.height : 1;
+    const ox = isUserSpace && targetBox ? targetBox.x : 0;
+    const oy = isUserSpace && targetBox ? targetBox.y : 0;
+
+    const rawX1 = gradEl.getAttribute('x1');
+    const rawY1 = gradEl.getAttribute('y1');
+    const rawX2 = gradEl.getAttribute('x2');
+    const rawY2 = gradEl.getAttribute('y2');
+
+    let p1 = {
+      x: isUserSpace && rawX1 !== null && !String(rawX1).endsWith('%') ? parseFloat(rawX1) : parseCoordValue(rawX1, 0, 1),
+      y: isUserSpace && rawY1 !== null && !String(rawY1).endsWith('%') ? parseFloat(rawY1) : parseCoordValue(rawY1, 0, 1)
+    };
+    let p2 = {
+      x: isUserSpace && rawX2 !== null && !String(rawX2).endsWith('%') ? parseFloat(rawX2) : parseCoordValue(rawX2, 1, 1),
+      y: isUserSpace && rawY2 !== null && !String(rawY2).endsWith('%') ? parseFloat(rawY2) : parseCoordValue(rawY2, 0, 1)
+    };
+
+    const gt = gradEl.getAttribute('gradientTransform');
+    if (gt) {
+      p1 = applyTransformStrToPoint(p1, gt);
+      p2 = applyTransformStrToPoint(p2, gt);
+    }
+
+    if (isUserSpace && targetBox) {
+      p1 = { x: (p1.x - ox) / w, y: (p1.y - oy) / h };
+      p2 = { x: (p2.x - ox) / w, y: (p2.y - oy) / h };
+    }
+
+    const dx = (p2.x - p1.x) * (targetBox?.width || 1);
+    const dy = (p2.y - p1.y) * (targetBox?.height || 1);
+
+    let angle = round((Math.atan2(dy, dx) * 180) / Math.PI + 90);
+    if (angle < 0) angle += 360;
+    angle = angle % 360;
+
+    const stops = Array.from(gradEl.querySelectorAll('stop')).map(stop => {
+      const stopColor = stop.getAttribute('stop-color') || '#000000';
+      const stopOp = parseFloat(stop.getAttribute('stop-opacity') ?? '1');
+      return {
+        color: { value: normalizeColor(stopColor, stopOp) || '#000000' },
+        position: parseStopOffset(stop.getAttribute('offset'))
+      };
+    });
+
+    const paint = {
+      type: 'linearGradient',
+      angle,
+      startPoint: { x: round(p1.x, 3), y: round(p1.y, 3) },
+      endPoint: { x: round(p2.x, 3), y: round(p2.y, 3) },
+      stops
+    };
+    if (fillOpacity < 0.995) paint.opacity = round(fillOpacity, 3);
+    return paint;
+  }
+
+  /** Parse <radialGradient> into IR2 radialGradient Paint */
+  function parseRadialGradient(gradEl, fillOpacity = 1, targetBox = null) {
+    const units = gradEl.getAttribute('gradientUnits') || 'objectBoundingBox';
+    const isUserSpace = units === 'userSpaceOnUse';
+
+    let cx = parseCoordValue(gradEl.getAttribute('cx'), 0.5, 1);
+    let cy = parseCoordValue(gradEl.getAttribute('cy'), 0.5, 1);
+    let r = parseCoordValue(gradEl.getAttribute('r'), 0.5, 1);
+
+    if (isUserSpace && targetBox && targetBox.width > 0 && targetBox.height > 0) {
+      cx = (cx - targetBox.x) / targetBox.width;
+      cy = (cy - targetBox.y) / targetBox.height;
+      r = r / Math.max(targetBox.width, targetBox.height);
+    }
+
+    const gt = gradEl.getAttribute('gradientTransform');
+    if (gt) {
+      const pt = applyTransformStrToPoint({ x: cx, y: cy }, gt);
+      cx = pt.x;
+      cy = pt.y;
+    }
+
+    const stops = Array.from(gradEl.querySelectorAll('stop')).map(stop => {
+      const stopColor = stop.getAttribute('stop-color') || '#000000';
+      const stopOp = parseFloat(stop.getAttribute('stop-opacity') ?? '1');
+      return {
+        color: { value: normalizeColor(stopColor, stopOp) || '#000000' },
+        position: parseStopOffset(stop.getAttribute('offset'))
+      };
+    });
+
+    const paint = {
+      type: 'radialGradient',
+      shape: 'circle',
+      center: { x: round(cx, 3), y: round(cy, 3) },
+      radiusX: round(r, 3),
+      radiusY: round(r, 3),
+      stops
+    };
+    if (fillOpacity < 0.995) paint.opacity = round(fillOpacity, 3);
+    return paint;
+  }
+
+  /** Parse <pattern><image> bitmap fill and register into assets */
+  function parsePatternImage(patternEl, fillOpacity, assets) {
+    const imgEl = patternEl.querySelector('image');
+    const useEl = patternEl.querySelector('use');
+    let targetImg = imgEl;
+    if (!targetImg && useEl) {
+      const ref = useEl.getAttribute('href') || useEl.getAttribute('xlink:href');
+      if (ref && ref.startsWith('#')) {
+        targetImg = patternEl.ownerSVGElement?.querySelector(ref) || null;
+      }
+    }
+    if (!targetImg) return null;
+
+    const href = targetImg.getAttribute('href') || targetImg.getAttribute('xlink:href') || '';
+    if (!href) return null;
+
+    const assetId = `img_${shortHash(href.slice(0, 200) + href.length)}`;
+    if (assets && !assets[assetId]) {
+      const kind = href.includes('image/webp') ? 'webp' : href.includes('image/jpeg') ? 'jpg' : 'png';
+      assets[assetId] = {
+        id: assetId,
+        kind,
+        content: href,
+        intrinsicSize: {
+          width: round(parseFloat(targetImg.getAttribute('width') || '0')),
+          height: round(parseFloat(targetImg.getAttribute('height') || '0'))
+        }
+      };
+    }
+
+    const paint = {
+      type: 'image',
+      assetId,
+      objectFit: 'cover'
+    };
+    if (fillOpacity < 0.995) paint.opacity = round(fillOpacity, 3);
+    return paint;
+  }
+
+  /** Resolve fill paint (solid / linearGradient / radialGradient / pattern image) */
+  function resolveFillPaint(el, cs, rootSvg, assets, targetBox = null) {
+    const rawFill = el.getAttribute('fill') || (cs && cs.fill) || '';
+    const fillOpAttr = el.getAttribute('fill-opacity');
+    const fillOpacity = parseFloat(fillOpAttr ?? (cs && cs.fillOpacity) ?? '1');
+    if (rawFill === 'none' || fillOpacity <= 0.005) return null;
+
+    const defEl = queryDefByUrl(rootSvg, rawFill);
+    if (defEl) {
+      const tag = defEl.tagName.toLowerCase();
+      if (tag === 'lineargradient') return parseLinearGradient(defEl, fillOpacity, targetBox);
+      if (tag === 'radialgradient') return parseRadialGradient(defEl, fillOpacity, targetBox);
+      if (tag === 'pattern') return parsePatternImage(defEl, fillOpacity, assets);
+    }
+
+    const colorVal = normalizeColor((cs && cs.fill) || rawFill, fillOpacity);
+    if (!colorVal) return null;
+    return { type: 'solid', color: { value: colorVal } };
+  }
+
+  /** Resolve stroke border (solid / dashed / dotted / linearGradient) */
+  function resolveBorder(el, cs, rootSvg, assets, targetBox = null) {
+    const rawStroke = el.getAttribute('stroke') || (cs && cs.stroke) || '';
+    const strokeOpAttr = el.getAttribute('stroke-opacity');
+    const strokeOpacity = parseFloat(strokeOpAttr ?? (cs && cs.strokeOpacity) ?? '1');
+    const width = parseFloat(el.getAttribute('stroke-width') ?? (cs && cs.strokeWidth) ?? '0');
+    if (!rawStroke || rawStroke === 'none' || width <= 0 || strokeOpacity <= 0.005) return null;
+
+    let paint = null;
+    const defEl = queryDefByUrl(rootSvg, rawStroke);
+    if (defEl && defEl.tagName.toLowerCase() === 'lineargradient') {
+      paint = parseLinearGradient(defEl, strokeOpacity, targetBox);
+    } else {
+      const colorVal = normalizeColor((cs && cs.stroke) || rawStroke, strokeOpacity);
+      if (!colorVal) return null;
+      paint = { type: 'solid', color: { value: colorVal } };
+    }
+
+    const rawDash = el.getAttribute('stroke-dasharray') || (cs && cs.strokeDasharray) || '';
+    let style = 'solid';
+    let dashArray;
+    if (rawDash && rawDash !== 'none') {
+      const nums = rawDash.split(/[\s,]+/).map(Number).filter(n => Number.isFinite(n) && n > 0);
+      if (nums.length > 0) {
+        style = nums[0] <= width * 1.5 ? 'dotted' : 'dashed';
+        dashArray = nums.map(n => round(n, 1));
+      }
+    }
+
+    const side = { width: round(width, 2), style, paint };
+    if (dashArray) side.dashArray = dashArray;
+
+    return { align: 'inside', all: side };
+  }
+
+  /** Parse corner radius for <rect>, <circle>, <ellipse>, and rounded-rect <path> at any origin */
+  function parseCornerRadius(el, box = null) {
+    const tag = el.tagName.toLowerCase();
+    if (tag === 'circle' || tag === 'ellipse') {
+      return { topLeft: 9999, topRight: 9999, bottomRight: 9999, bottomLeft: 9999 };
+    }
+
+    if (tag === 'rect') {
+      const rx = parseFloat(el.getAttribute('rx') || el.getAttribute('ry') || '0');
+      const ry = parseFloat(el.getAttribute('ry') || el.getAttribute('rx') || '0');
+      if (rx > 0 || ry > 0) {
+        const r = round(rx);
+        const cr = { topLeft: r, topRight: r, bottomRight: r, bottomLeft: r };
+        if (Math.abs(rx - ry) > 0.5) {
+          const rY = round(ry);
+          cr.ellipticalY = { topLeft: rY, topRight: rY, bottomRight: rY, bottomLeft: rY };
+        }
+        return cr;
+      }
+      return undefined;
+    }
+
+    if (tag === 'path') {
+      const d = el.getAttribute('d') || '';
+      const bx = box ? box.x : 0;
+      const by = box ? box.y : 0;
+      // Match M x (y+r) C ... or M (x+r) y [LH] ...
+      const mStart = d.match(/^M\s*([-\d.]+)[\s,]+([-\d.]+)\s*([CLH])/i);
+      if (mStart) {
+        const sx = parseFloat(mStart[1]);
+        const sy = parseFloat(mStart[2]);
+        const cmd = mStart[3].toUpperCase();
+        let val = 0;
+        if (cmd === 'C' && Math.abs(sx - bx) <= 2) {
+          val = sy - by;
+        } else if ((cmd === 'L' || cmd === 'H') && Math.abs(sy - by) <= 2) {
+          val = sx - bx;
+        }
+        if (val > 0 && val <= 120) {
+          const r = round(val);
+          return { topLeft: r, topRight: r, bottomRight: r, bottomLeft: r };
+        }
+      }
+    }
+
+    return undefined;
+  }
+
+  /** Parse SVG <filter> */
+  function parseSvgFilterDef(filterEl) {
+    const shadows = [];
+    const filters = [];
+    const unparsedEffects = [];
+
+    const children = Array.from(filterEl.children);
+    let pendingOffset = null;
+    let pendingBlur = null;
+    let pendingColor = 'rgba(0, 0, 0, 0.25)';
+
+    for (const child of children) {
+      const t = child.tagName.toLowerCase();
+      if (t === 'fedropshadow') {
+        const dx = parseFloat(child.getAttribute('dx') || '0');
+        const dy = parseFloat(child.getAttribute('dy') || '0');
+        const std = parseFloat(child.getAttribute('stdDeviation') || '0');
+        const fc = child.getAttribute('flood-color') || '#000000';
+        const fo = parseFloat(child.getAttribute('flood-opacity') ?? '1');
+        shadows.push({
+          type: 'drop',
+          x: round(dx),
+          y: round(dy),
+          blur: round(std * 2),
+          spread: 0,
+          color: { value: normalizeColor(fc, fo) || 'rgba(0, 0, 0, 0.25)' }
+        });
+      } else if (t === 'feoffset') {
+        pendingOffset = {
+          x: round(parseFloat(child.getAttribute('dx') || '0')),
+          y: round(parseFloat(child.getAttribute('dy') || '0'))
+        };
+      } else if (t === 'fegaussianblur') {
+        const std = parseFloat(child.getAttribute('stdDeviation') || '0');
+        if (pendingOffset) {
+          pendingBlur = round(std * 2);
+        } else if (std > 0) {
+          filters.push({ type: 'blur', radius: round(std, 1) });
+        }
+      } else if (t === 'fecolormatrix') {
+        const vals = (child.getAttribute('values') || '').trim().split(/[\s,]+/).map(Number);
+        if (vals.length === 20) {
+          const r = Math.round((vals[4] || 0) * 255);
+          const g = Math.round((vals[9] || 0) * 255);
+          const b = Math.round((vals[14] || 0) * 255);
+          const a = vals[18] || 0.25;
+          pendingColor = normalizeColor(`rgba(${r},${g},${b},${a})`) || pendingColor;
+        }
+      } else if (t === 'feblend' || t === 'feflood' || t === 'fecomposite' || t === 'femerge' || t === 'femergenode') {
+        // helper compositing primitives
+      } else {
+        unparsedEffects.push(`svgFilter:${t}`);
+      }
+    }
+
+    if (pendingOffset && pendingBlur !== null) {
+      shadows.push({
+        type: 'drop',
+        x: pendingOffset.x,
+        y: pendingOffset.y,
+        blur: pendingBlur,
+        spread: 0,
+        color: { value: pendingColor }
+      });
+    }
+
+    return { shadows, filters, unparsedEffects };
+  }
+
+  function parseCssFilterString(str) {
+    const out = [];
+    if (!str || str === 'none') return out;
+    const regex = /([a-z-]+)\(([^)]+)\)/gi;
+    let m;
+    while ((m = regex.exec(str)) !== null) {
+      const fn = m[1].toLowerCase();
+      const valStr = m[2].trim();
+      const num = parseFloat(valStr);
+      if (fn === 'blur' && Number.isFinite(num)) out.push({ type: 'blur', radius: round(num, 1) });
+      else if (fn === 'brightness' && Number.isFinite(num)) out.push({ type: 'brightness', value: valStr.endsWith('%') ? num / 100 : num });
+      else if (fn === 'contrast' && Number.isFinite(num)) out.push({ type: 'contrast', value: valStr.endsWith('%') ? num / 100 : num });
+      else if (fn === 'saturate' && Number.isFinite(num)) out.push({ type: 'saturate', value: valStr.endsWith('%') ? num / 100 : num });
+      else if (fn === 'grayscale' && Number.isFinite(num)) out.push({ type: 'grayscale', value: valStr.endsWith('%') ? num / 100 : num });
+      else if (fn === 'hue-rotate' && Number.isFinite(num)) out.push({ type: 'hueRotate', deg: round(num) });
+      else if (fn === 'invert' && Number.isFinite(num)) out.push({ type: 'invert', value: valStr.endsWith('%') ? num / 100 : num });
+      else if (fn === 'sepia' && Number.isFinite(num)) out.push({ type: 'sepia', value: valStr.endsWith('%') ? num / 100 : num });
+    }
+    return out;
+  }
+
+  function parseTransform(el) {
+    const raw = el.getAttribute('transform');
+    if (!raw || raw === 'none') return undefined;
+    const tr = {};
+    const regex = /(translate|scale|rotate|skewX|skewY|matrix)\(([^)]+)\)/gi;
+    let m;
+    while ((m = regex.exec(raw)) !== null) {
+      const fn = m[1].toLowerCase();
+      const nums = m[2].split(/[\s,]+/).map(Number).filter(Number.isFinite);
+      if (fn === 'translate' && nums.length >= 1) tr.translate = { x: round(nums[0], 2), y: round(nums[1] || 0, 2) };
+      else if (fn === 'scale' && nums.length >= 1) tr.scale = { x: round(nums[0], 3), y: round(nums[1] ?? nums[0], 3) };
+      else if (fn === 'rotate' && nums.length >= 1) tr.rotate = { z: round(nums[0], 2) };
+      else if (fn === 'skewx' && nums.length >= 1) tr.skew = { ...(tr.skew || {}), x: round(nums[0], 2) };
+      else if (fn === 'skewy' && nums.length >= 1) tr.skew = { ...(tr.skew || {}), y: round(nums[0], 2) };
+      else if (fn === 'matrix' && nums.length === 6) tr.matrix = nums.map(n => round(n, 4));
+    }
+    return Object.keys(tr).length > 0 ? tr : undefined;
+  }
+
+  /** Extract full IR2 style object, merging inherited <g> context */
+  function extractFullStyle(el, cs, rootSvg, assets, inheritedCtx = {}) {
+    const style = {};
+    const unparsedEffects = [];
+    const targetBox = inheritedCtx.targetBox || null;
+
+    const fillPaint = resolveFillPaint(el, cs, rootSvg, assets, targetBox);
+    if (fillPaint) style.fills = [fillPaint];
+
+    const border = resolveBorder(el, cs, rootSvg, assets, targetBox);
+    if (border) style.border = border;
+
+    const cornerRadius = parseCornerRadius(el, targetBox);
+    if (cornerRadius) style.borderRadius = cornerRadius;
+
+    const ownOpacity = parseFloat(el.getAttribute('opacity') ?? (cs && cs.opacity) ?? '1');
+    const inheritedOpacity = inheritedCtx.opacity ?? 1;
+    const combinedOpacity = (Number.isFinite(ownOpacity) ? ownOpacity : 1) * inheritedOpacity;
+    if (combinedOpacity < 0.995) {
+      style.opacity = round(combinedOpacity, 3);
+    }
+
+    const ownBlend = ((cs && cs.mixBlendMode) || el.getAttribute('mix-blend-mode') || 'normal').toLowerCase();
+    const blend = ownBlend !== 'normal' ? ownBlend : (inheritedCtx.mixBlendMode || 'normal');
+    if (blend !== 'normal' && SUPPORTED_BLEND_MODES.has(blend)) {
+      style.mixBlendMode = blend;
+    }
+
+    const rawFilter = el.getAttribute('filter') || (cs && cs.filter) || '';
+    if (rawFilter && rawFilter !== 'none') {
+      const filterDef = queryDefByUrl(rootSvg, rawFilter);
+      if (filterDef && filterDef.tagName.toLowerCase() === 'filter') {
+        const parsed = parseSvgFilterDef(filterDef);
+        if (parsed.shadows.length) style.shadows = parsed.shadows;
+        if (parsed.filters.length) style.filters = parsed.filters;
+        unparsedEffects.push(...parsed.unparsedEffects);
+      } else {
+        const cssFilters = parseCssFilterString(rawFilter);
+        if (cssFilters.length) style.filters = cssFilters;
+        else unparsedEffects.push(`cssFilter:${rawFilter}`);
+      }
+    }
+
+    if (Array.isArray(inheritedCtx.shadows) && inheritedCtx.shadows.length) {
+      style.shadows = [...(style.shadows || []), ...inheritedCtx.shadows];
+    }
+    if (Array.isArray(inheritedCtx.filters) && inheritedCtx.filters.length) {
+      style.filters = [...(style.filters || []), ...inheritedCtx.filters];
+    }
+
+    const rawBackdrop = (cs && (cs.backdropFilter || cs.webkitBackdropFilter)) || '';
+    if (rawBackdrop && rawBackdrop !== 'none') {
+      const bf = parseCssFilterString(rawBackdrop);
+      if (bf.length) style.backdropFilters = bf;
+    }
+
+    const transform = parseTransform(el);
+    if (transform) style.transform = transform;
+
+    const rawMask = el.getAttribute('mask');
+    if (rawMask) unparsedEffects.push(`svgMask:${rawMask}`);
+
+    return {
+      style: Object.keys(style).length > 0 ? style : undefined,
+      unparsedEffects
+    };
+  }
+
+  return {
+    queryDefByUrl,
+    parseLinearGradient,
+    parseRadialGradient,
+    parseSvgFilterDef,
+    resolveFillPaint,
+    resolveBorder,
+    parseCornerRadius,
+    parseCssFilterString,
+    parseTransform,
+    extractFullStyle
+  };
+});

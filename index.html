@@ -1,0 +1,176 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <link rel="icon" href="data:," />
+  <title>IR2 跨端 UI 节点树构建与闭环验证工作台 v2.2</title>
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <header class="header">
+    <h2>IR2 跨端 UI 节点树构建与闭环验证工作台 v2.2（SVG → IR2 → HTML / 鸿蒙 ArkUI → 自动化几何与状态验收）</h2>
+    <div class="toolbar">
+      <input type="file" id="fileInput" accept=".svg" />
+      <select id="selFixture" title="内置基准回归样例">
+        <option value="">加载内置样例...</option>
+        <option value="ship-card.svg">ship-card.svg（暗色毛玻璃+渐变边框+轮廓文字）</option>
+        <option value="collapsible-settings.svg">collapsible-settings.svg（开关+折叠展开+异构间距）</option>
+        <option value="responsive-dashboard.svg">responsive-dashboard.svg（等比Banner+悬浮角标+3列KPI）</option>
+      </select>
+      <button class="primary" id="btnParse">1. 解析并构建 IR2</button>
+      <button id="btnCopyIr">复制当前输出</button>
+      <button id="btnDownloadIr">下载 ir2.json</button>
+      <span class="sep"></span>
+      <button id="btnExportCleanPng">导出原图 PNG</button>
+      <button id="btnExportOcrPng">导出编号图 PNG (SoM)</button>
+      <button id="btnCopyVlmPrompt">复制 VLM Prompt</button>
+      <button id="btnToggleHydrate">2. VLM 回填</button>
+      <span class="sep"></span>
+      <label class="ctrl-label">
+        KV 拆分：
+        <select id="selKvMode">
+          <option value="none">不拆分</option>
+          <option value="spans">富文本分段</option>
+          <option value="row-inline">双节点左对齐</option>
+          <option value="row-label-right">双节点定宽右对齐</option>
+          <option value="row-between">双节点两端对齐</option>
+        </select>
+      </label>
+      <label class="ctrl-label">
+        抗压测试：
+        <select id="selStressMode">
+          <option value="normal">正常原文</option>
+          <option value="empty">空值缺省 (--)</option>
+          <option value="long">2.5x 超长文本</option>
+          <option value="unbroken">无空格长串</option>
+        </select>
+      </label>
+      <label class="ctrl-label">
+        屏宽缩放：<span id="lblScale">100%</span>
+        <input type="range" id="rngScale" min="80" max="130" value="100" step="5" />
+      </label>
+    </div>
+    <div id="stateBar" class="state-bar hidden"></div>
+    <div id="status" class="status">选择内置样例或粘贴 SVG 源码后点击「1. 解析并构建 IR2」。</div>
+  </header>
+
+  <section id="hydrateBar" class="hydrate-bar hidden">
+    <div class="hydrate-head">
+      <strong>VLM 文本与语义回填（粘贴 {"T1": "友联6", ...} 映射 JSON）</strong>
+      <div class="hydrate-actions">
+        <button id="btnFillDemoPatch">填入示例文案</button>
+        <button class="primary" id="btnApplyPatch">应用回填并重新校验</button>
+        <button id="btnCloseHydrate">收起</button>
+      </div>
+    </div>
+    <textarea id="patchInput" rows="3" placeholder='示例：{"T1": {"content": "2026-04-26 13:00:00", "fontSize": 12}}'></textarea>
+  </section>
+
+  <main class="workspace">
+    <!-- 左栏：SVG 输入与实时校验/几何漂移报告 -->
+    <section class="panel col-left">
+      <div class="panel-head">
+        <strong>输入 SVG 源码</strong>
+        <button class="mini" id="btnClear">清空</button>
+      </div>
+      <textarea id="svgInput" placeholder="在此粘贴 <svg>...</svg> 源码，或从上方选择内置样例..."></textarea>
+
+      <div class="panel-head" style="margin-top: 4px;">
+        <strong>IR2 契约 &amp; 实时几何漂移校验</strong>
+        <span id="badgeScore" class="badge">未运行</span>
+      </div>
+      <div id="validationReport" class="report-box">点击「解析并构建 IR2」后自动执行 Schema 校验与 DOM 实时几何漂移测量。</div>
+    </section>
+
+    <!-- 中栏：多模式渲染对照 -->
+    <section class="panel col-mid">
+      <div class="panel-head">
+        <div class="tabs">
+          <button class="tab active" data-tab="sidebyside">左右并排对比</button>
+          <button class="tab" data-tab="curtain">叠图卷帘对比</button>
+          <button class="tab" data-tab="overlay">原始 SVG + 框选</button>
+          <button class="tab" data-tab="preview">IR2 单独预览</button>
+        </div>
+        <div class="legend hidden" id="overlayLegend">
+          <span><i class="dot" style="background:#ff4d4f"></i>文本</span>
+          <span><i class="dot" style="background:#52c41a"></i>图标</span>
+          <span><i class="dot" style="background:#1677ff"></i>容器</span>
+          <span><i class="dot" style="background:#faad14"></i>分割线</span>
+        </div>
+        <label class="mode-switch" id="previewModeWrap">
+          <input type="checkbox" id="chkShowLayoutGuides" /> 辅助线
+          <input type="checkbox" id="chkAbsoluteMode" style="margin-left:6px;" /> 绝对锚点
+        </label>
+      </div>
+
+      <div id="curtainControls" class="curtain-controls hidden">
+        <label class="ctrl-label">
+          卷帘位置：<span id="lblCurtain">50%</span>
+          <input type="range" id="rngCurtain" min="0" max="100" value="50" />
+        </label>
+        <label class="ctrl-label">
+          HTML 透明度：<span id="lblOpacity">100%</span>
+          <input type="range" id="rngOpacity" min="10" max="100" value="100" />
+        </label>
+      </div>
+
+      <div class="canvas-wrap">
+        <div id="viewSideBySide" class="view-pane side-by-side">
+          <div>
+            <div class="sub-caption">原始 SVG 渲染</div>
+            <div class="stage" id="stageCompareLeft"></div>
+          </div>
+          <div>
+            <div class="sub-caption">IR2 自适应渲染（HTML/CSS）</div>
+            <div class="stage" id="stageCompareRight"></div>
+          </div>
+        </div>
+        <div id="viewCurtain" class="view-pane hidden">
+          <div class="sub-caption">叠图卷帘对比（底层：原始 SVG ｜ 顶层裁切：IR2 HTML）</div>
+          <div class="curtain-stage" id="stageCurtain">
+            <div class="curtain-base" id="curtainBaseSvg"></div>
+            <div class="curtain-top" id="curtainTopHtml"></div>
+            <div class="curtain-divider" id="curtainDivider"></div>
+          </div>
+        </div>
+        <div id="viewOverlay" class="view-pane hidden">
+          <div class="stage" id="stageOriginal"></div>
+        </div>
+        <div id="viewPreview" class="view-pane hidden">
+          <div class="stage" id="stagePreview"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 右栏：IR2 JSON / VLM 摘要 / HTML 代码 / 鸿蒙 ArkTS 代码 -->
+    <section class="panel col-right">
+      <div class="panel-head">
+        <div class="tabs">
+          <button class="tab active" data-json-tab="ir2">IR2 v2.2</button>
+          <button class="tab" data-json-tab="manifest">VLM 摘要</button>
+          <button class="tab" data-json-tab="html">HTML/CSS</button>
+          <button class="tab" data-json-tab="arkui">鸿蒙 ArkTS</button>
+        </div>
+        <label class="mini-check" id="compactAssetsWrap">
+          <input type="checkbox" id="chkCompactAssets" checked /> 折叠资产源码
+        </label>
+      </div>
+      <textarea id="jsonOutput" readonly placeholder="生成的 IR2 JSON / 跨端代码将显示在这里..."></textarea>
+    </section>
+  </main>
+
+  <div id="sandbox"></div>
+
+  <script src="./packages/ir2-core/utils.js"></script>
+  <script src="./packages/ir2-core/style-parser.js"></script>
+  <script src="./packages/ir2-core/l1-extractor.js"></script>
+  <script src="./packages/ir2-core/layout-infer.js"></script>
+  <script src="./packages/ir2-core/vlm-bridge.js"></script>
+  <script src="./packages/ir2-core/validator.js"></script>
+  <script src="./packages/emitters/html-emitter.js"></script>
+  <script src="./packages/emitters/arkui-emitter.js"></script>
+  <script src="./packages/verifier/diff-engine.js"></script>
+  <script src="./js/fixtures-bundle.js"></script>
+  <script src="./js/app.js"></script>
+</body>
+</html>

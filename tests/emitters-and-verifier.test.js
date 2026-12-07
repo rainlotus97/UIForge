@@ -1,0 +1,192 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+
+const HtmlEmitter = require('../packages/emitters/html-emitter');
+const ArkUiEmitter = require('../packages/emitters/arkui-emitter');
+const ArkUiAdapter = require('../packages/verifier/arkui-probe/arkui-adapter');
+const DiffEngine = require('../packages/verifier/diff-engine');
+const SnapshotSchema = require('../packages/verifier/snapshot-schema');
+
+const SAMPLE_IR = {
+  schemaVersion: '2.2.0',
+  meta: { viewport: { width: 375, height: 220 }, baseUnit: 'px' },
+  tokens: { colors: [], typography: [], radii: [], shadows: [] },
+  assets: {},
+  root: {
+    id: 'card_root',
+    type: 'Column',
+    layout: {
+      boundingBox: { x: 0, y: 0, width: 375, height: 220 },
+      width: { mode: 'fixed', value: 375 },
+      height: { mode: 'hug' },
+      padding: { top: 16, right: 16, bottom: 16, left: 16 },
+      gap: 12,
+      responsive: { policy: 'fluid' }
+    },
+    style: {
+      fills: [{ type: 'solid', color: { value: '#111827' } }],
+      border: {
+        align: 'inside',
+        all: {
+          width: 1.5,
+          style: 'solid',
+          paint: {
+            type: 'linearGradient',
+            angle: 135,
+            stops: [
+              { color: { value: '#38BDF8' }, position: 0 },
+              { color: { value: '#818CF8' }, position: 1 }
+            ]
+          }
+        }
+      },
+      borderRadius: { topLeft: 16, topRight: 16, bottomRight: 16, bottomLeft: 16 }
+    },
+    meta: { renderMode: 'native' },
+    children: [
+      {
+        id: 'hdr_row',
+        type: 'Row',
+        layout: {
+          boundingBox: { x: 16, y: 16, width: 343, height: 24 },
+          width: { mode: 'fill' },
+          height: { mode: 'hug' },
+          justifyContent: 'space-between',
+          alignItems: 'center',
+          responsive: { policy: 'fluid' }
+        },
+        meta: { renderMode: 'native' },
+        children: [
+          {
+            id: 'title_txt',
+            type: 'Text',
+            layout: {
+              boundingBox: { x: 16, y: 18, width: 120, height: 20 },
+              width: { mode: 'fill', weight: 1 },
+              height: { mode: 'hug' },
+              minWidth: { mode: 'fixed', value: 0 },
+              responsive: { policy: 'fluid' }
+            },
+            text: {
+              content: '自动碰撞预警',
+              overflowPolicy: { mode: 'ellipsis', maxLines: 1 },
+              style: { fontSize: 16, fontWeight: 600, fill: { type: 'solid', color: { value: '#FFFFFF' } } }
+            },
+            meta: { renderMode: 'native' }
+          },
+          {
+            id: 'switch_alerts',
+            type: 'Switch',
+            layout: {
+              boundingBox: { x: 315, y: 16, width: 44, height: 24 },
+              width: { mode: 'fixed', value: 44 },
+              height: { mode: 'fixed', value: 24 },
+              responsive: { policy: 'fixed' }
+            },
+            style: {
+              fills: [{ type: 'solid', color: { value: '#10B981' } }],
+              borderRadius: { topLeft: 12, topRight: 12, bottomRight: 12, bottomLeft: 12 }
+            },
+            meta: { renderMode: 'native', interactive: { kind: 'switch', stateKey: 'switch_alerts', defaultChecked: true } },
+            children: [
+              {
+                id: 'switch_thumb',
+                type: 'Box',
+                layout: { boundingBox: { x: 338, y: 19, width: 18, height: 18 }, width: { mode: 'fixed', value: 18 }, height: { mode: 'fixed', value: 18 }, responsive: { policy: 'proportional', aspectRatio: 1 } },
+                style: { fills: [{ type: 'solid', color: { value: '#FFFFFF' } }], borderRadius: { topLeft: 9999, topRight: 9999, bottomRight: 9999, bottomLeft: 9999 } },
+                meta: { renderMode: 'native' }
+              }
+            ]
+          }
+        ]
+      },
+      {
+        id: 'banner_box',
+        type: 'Box',
+        layout: {
+          boundingBox: { x: 16, y: 52, width: 343, height: 152 },
+          width: { mode: 'fill' },
+          height: { mode: 'fixed', value: 152 },
+          responsive: { policy: 'proportional', aspectRatio: 2.257 }
+        },
+        style: { fills: [{ type: 'solid', color: { value: '#1E293B' } }], borderRadius: { topLeft: 10, topRight: 10, bottomRight: 10, bottomLeft: 10 } },
+        meta: { renderMode: 'native' }
+      }
+    ]
+  },
+  states: [
+    {
+      id: 'switch_alerts_toggled',
+      kind: 'switch',
+      triggerNodeId: 'switch_alerts',
+      stateKey: 'switch_alerts',
+      patches: [
+        { targetId: 'switch_alerts', style: { fills: [{ type: 'solid', color: { value: '#374151' } }] } }
+      ]
+    }
+  ],
+  transitions: [
+    { stateId: 'switch_alerts_toggled', trigger: 'click', property: 'backgroundColor', durationMs: 200, easing: 'ease-in-out' }
+  ]
+};
+
+test('HtmlEmitter outputs gradient border, flex fill/weight, data-ir-id and interactive script', () => {
+  const html = HtmlEmitter.emitHtmlDocument(SAMPLE_IR);
+  assert.match(html, /ir2-grad-border/);
+  assert.match(html, /data-ir-id="card_root"/);
+  assert.match(html, /flex:1 1 0%/);
+  assert.match(html, /__IR2_SET_STATE__/);
+});
+
+test('ArkUiEmitter emits .id() anchors, .borderRadius(), Toggle, and animateTo', () => {
+  const ark = ArkUiEmitter.emitArkUI(SAMPLE_IR);
+  assert.match(ark, /\.id\('ir_card_root'\)/);
+  assert.match(ark, /Toggle\(\{ type: ToggleType\.Switch/);
+  assert.match(ark, /animateTo\(\{ duration: 200/);
+  assert.match(ark, /\.aspectRatio\(2\.257\)/);
+});
+
+test('ArkUiAdapter normalizes HarmonyOS probe bundle and passes DiffEngine fidelity check', () => {
+  const rawBundle = {
+    platform: 'harmonyos',
+    stateName: 'default',
+    viewport: { width: 375, height: 220 },
+    nodes: [
+      { irId: 'card_root', bounds: { x: 0, y: 0, width: 375, height: 220 }, inspectorAttrs: { BackgroundColor: '#FF111827', BorderRadius: '16.0vp' } },
+      { irId: 'hdr_row', bounds: { x: 16, y: 16, width: 343, height: 24 }, inspectorAttrs: {} },
+      { irId: 'title_txt', bounds: { x: 16, y: 18, width: 120, height: 20 }, inspectorAttrs: { Content: '自动碰撞预警', FontSize: '16.0fp', FontColor: '#FFFFFFFF', FontWeight: 'FontWeight.SemiBold' } },
+      { irId: 'switch_alerts', bounds: { x: 315, y: 16, width: 44, height: 24 }, inspectorAttrs: { BackgroundColor: '#FF10B981' } },
+      { irId: 'switch_thumb', bounds: { x: 338, y: 19, width: 18, height: 18 }, inspectorAttrs: { BackgroundColor: '#FFFFFFFF' } },
+      { irId: 'banner_box', bounds: { x: 16, y: 52, width: 343, height: 152 }, inspectorAttrs: { BackgroundColor: '#FF1E293B' } }
+    ]
+  };
+
+  const snap = ArkUiAdapter.normalizeArkUiCapture(rawBundle);
+  const schemaVal = SnapshotSchema.validateRuntimeSnapshot(snap);
+  assert.equal(schemaVal.valid, true);
+  assert.equal(snap.nodes.title_txt.style.fontSize, 16);
+  assert.equal(snap.nodes.title_txt.style.fontWeight, 600);
+
+  const fidelity = DiffEngine.verifyFidelity(SAMPLE_IR, snap);
+  assert.equal(fidelity.passed, true);
+  assert.equal(fidelity.geometryScore, 100);
+
+  // Adaptive invariant test (0.85x & 1.25x proportional check)
+  const snap85 = JSON.parse(JSON.stringify(snap));
+  snap85.viewport.width = 319;
+  snap85.nodes.card_root.bounds.width = 319;
+  snap85.nodes.hdr_row.bounds.width = 287;
+  snap85.nodes.switch_alerts.bounds.x = 259;
+  snap85.nodes.switch_thumb.bounds.x = 282;
+  snap85.nodes.banner_box.bounds.width = 287;
+  snap85.nodes.banner_box.bounds.height = 127.2;
+
+  const adaptive = DiffEngine.verifyAdaptiveInvariants(SAMPLE_IR, { '0.85': snap85, '1.0': snap });
+  assert.equal(adaptive.passed, true);
+
+  // State transition check
+  const toggledSnap = JSON.parse(JSON.stringify(snap));
+  toggledSnap.nodes.switch_alerts.style.backgroundColor = '#374151';
+  const stRes = DiffEngine.verifyStateTransitions(SAMPLE_IR, snap, { switch_alerts_toggled: toggledSnap });
+  assert.equal(stRes.passed, true);
+});

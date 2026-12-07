@@ -1,0 +1,418 @@
+(function (ns) {
+  const { deepClone } = ns.Utils;
+  const { extractL1Scene } = ns.L1Extractor;
+  const { buildIR2Document } = ns.LayoutInfer;
+  const { validateIR2 } = ns.Validator;
+  const {
+    exportPng,
+    buildCompactManifest,
+    buildVlmPrompt,
+    applyVlmPatch,
+    transformKeyValueFields,
+    applyStressTestTexts
+  } = ns.VlmBridge;
+  const { renderIR2ToDOM, emitHtmlDocument } = ns.HtmlEmitter;
+  const { emitArkUI } = ns.ArkUiEmitter;
+  const { measureDomSnapshot, verifyFidelity } = ns.DiffEngine;
+
+  const state = {
+    rawSvg: '',
+    l1Scene: null,
+    hydratedIrDoc: null,
+    irDoc: null,
+    activeMidTab: 'sidebyside',
+    activeJsonTab: 'ir2',
+    activeStates: {}
+  };
+
+  const els = {
+    fileInput: document.getElementById('fileInput'),
+    selFixture: document.getElementById('selFixture'),
+    svgInput: document.getElementById('svgInput'),
+    jsonOutput: document.getElementById('jsonOutput'),
+    status: document.getElementById('status'),
+    sandbox: document.getElementById('sandbox'),
+    report: document.getElementById('validationReport'),
+    badgeScore: document.getElementById('badgeScore'),
+    stageOriginal: document.getElementById('stageOriginal'),
+    stagePreview: document.getElementById('stagePreview'),
+    stageCompareLeft: document.getElementById('stageCompareLeft'),
+    stageCompareRight: document.getElementById('stageCompareRight'),
+    curtainBaseSvg: document.getElementById('curtainBaseSvg'),
+    curtainTopHtml: document.getElementById('curtainTopHtml'),
+    curtainDivider: document.getElementById('curtainDivider'),
+    curtainControls: document.getElementById('curtainControls'),
+    rngCurtain: document.getElementById('rngCurtain'),
+    lblCurtain: document.getElementById('lblCurtain'),
+    rngOpacity: document.getElementById('rngOpacity'),
+    lblOpacity: document.getElementById('lblOpacity'),
+    rngScale: document.getElementById('rngScale'),
+    lblScale: document.getElementById('lblScale'),
+    stateBar: document.getElementById('stateBar'),
+    chkCompactAssets: document.getElementById('chkCompactAssets'),
+    compactAssetsWrap: document.getElementById('compactAssetsWrap'),
+    chkAbsoluteMode: document.getElementById('chkAbsoluteMode'),
+    chkShowLayoutGuides: document.getElementById('chkShowLayoutGuides'),
+    selStressMode: document.getElementById('selStressMode'),
+    selKvMode: document.getElementById('selKvMode'),
+    overlayLegend: document.getElementById('overlayLegend'),
+    previewModeWrap: document.getElementById('previewModeWrap'),
+    hydrateBar: document.getElementById('hydrateBar'),
+    patchInput: document.getElementById('patchInput')
+  };
+
+  function setStatus(msg) {
+    els.status.textContent = msg;
+  }
+
+  function renderOverlay(rawSvg, flatNodes) {
+    els.stageOriginal.innerHTML = rawSvg + '<div class="overlay" id="overlayLayer"></div>';
+    const overlay = document.getElementById('overlayLayer');
+    const colors = { Text: '#ff4d4f', Vector: '#52c41a', Image: '#52c41a', Box: '#1677ff', Divider: '#faad14' };
+
+    for (const n of flatNodes) {
+      const b = n.boundingBox;
+      const c = colors[n.type] || '#ccc';
+      const el = document.createElement('div');
+      el.style.cssText = `position:absolute;left:${b.x}px;top:${b.y}px;width:${b.width}px;height:${Math.max(2, b.height)}px;border:1px solid ${c};`;
+      if (n.type === 'Text' || n.type === 'Vector' || n.type === 'Image') {
+        const tag = document.createElement('span');
+        tag.className = 'box-tag';
+        tag.textContent = n.id;
+        tag.style.cssText = `top:-12px;left:0;background:${c};color:#fff;`;
+        el.appendChild(tag);
+      }
+      overlay.appendChild(el);
+    }
+  }
+
+  function updateCurtainStyle() {
+    const pct = Number(els.rngCurtain.value);
+    const op = Number(els.rngOpacity.value) / 100;
+    els.lblCurtain.textContent = `${pct}%`;
+    els.lblOpacity.textContent = `${Math.round(op * 100)}%`;
+    els.curtainTopHtml.style.clipPath = `inset(0 ${100 - pct}% 0 0)`;
+    els.curtainTopHtml.style.opacity = String(op);
+    els.curtainDivider.style.left = `${pct}%`;
+  }
+
+  function renderStateControls() {
+    const states = state.irDoc?.states || [];
+    if (states.length === 0) {
+      els.stateBar.classList.add('hidden');
+      els.stateBar.innerHTML = '';
+      return;
+    }
+    els.stateBar.classList.remove('hidden');
+    els.stateBar.innerHTML = '<strong>交互状态调试：</strong>';
+    for (const st of states) {
+      const btn = document.createElement('button');
+      const active = Boolean(state.activeStates[st.id]);
+      btn.className = 'state-btn' + (active ? ' active' : '');
+      btn.textContent = `${st.name} (${active ? '已触发' : '默认'})`;
+      btn.onclick = () => {
+        state.activeStates[st.id] = !state.activeStates[st.id];
+        recomputeAndRender();
+      };
+      els.stateBar.appendChild(btn);
+    }
+  }
+
+  function renderValidationReport(res, fidelityRes) {
+    const combinedScore = fidelityRes
+      ? Math.round(res.score * 0.5 + fidelityRes.geometryScore * 0.5)
+      : res.score;
+    const isOk = res.valid && (!fidelityRes || fidelityRes.passed);
+    els.badgeScore.textContent = `${isOk ? '通过' : '需关注'} · ${combinedScore} 分`;
+    els.badgeScore.className = 'badge ' + (!res.valid ? 'fail' : (res.warnings.length || (fidelityRes && !fidelityRes.passed)) ? 'warn' : 'pass');
+
+    const ef = res.stats.effectsCaptured;
+    const lines = [
+      `<div class="report-item"><strong>节点树结构：</strong>共 ${res.stats.totalNodes} 节点（容器 ${res.stats.containers} [Grid ${res.stats.gridNodes}] / 文本 ${res.stats.textNodes} / 图标 ${res.stats.vectorNodes} / 开关 ${res.stats.switchNodes} / 分割线 ${res.stats.dividerNodes}），资产 ${res.stats.assetCount} 项，Tokens ${res.stats.tokenCount} 项，交互态 ${res.stats.stateCount} 项。</div>`,
+      `<div class="report-item"><strong>视觉特效：</strong>渐变 ${ef.gradients} · 边框 ${ef.borders} · 圆角 ${ef.radius} · 毛玻璃 ${ef.blurs} · 阴影 ${ef.shadows} · 语义绑定 ${res.stats.kvBoundNodes} 项。</div>`
+    ];
+
+    if (fidelityRes) {
+      const cls = fidelityRes.passed ? 'report-ok' : 'report-warn';
+      lines.push(`<div class="report-item ${cls}"><strong>DOM 实时几何校验：</strong>${fidelityRes.passedGeometry}/${fidelityRes.totalChecked} 节点对齐基准（${fidelityRes.geometryScore}%）</div>`);
+      if (fidelityRes.geometryDrifts.length > 0) {
+        fidelityRes.geometryDrifts.slice(0, 6).forEach(d => {
+          lines.push(`<div class="report-item report-warn">↳ ${d.id} (${d.type}): Δx=${d.delta.dx}, Δy=${d.delta.dy}, Δw=${d.delta.dw}, Δh=${d.delta.dh}</div>`);
+        });
+      }
+    }
+
+    if (res.errors.length === 0) {
+      lines.push('<div class="report-item report-ok">✓ IR2 v2.2 Schema 契约、响应式策略与资产引用全部通过。</div>');
+    } else {
+      res.errors.forEach(e => lines.push(`<div class="report-item report-err">✗ ${e}</div>`));
+    }
+
+    res.warnings.forEach(w => lines.push(`<div class="report-item report-warn">⚠ ${w}</div>`));
+    els.report.innerHTML = lines.join('');
+  }
+
+  function formatOutputForView(doc) {
+    if (!doc) return '';
+    if (state.activeJsonTab === 'manifest') {
+      return JSON.stringify(buildCompactManifest(doc), null, 2);
+    }
+    if (state.activeJsonTab === 'html') {
+      const scalePct = Number(els.rngScale.value) / 100;
+      const vpW = Math.round(doc.meta.viewport.width * scalePct);
+      return emitHtmlDocument(doc, {
+        viewportWidth: vpW,
+        activeStates: state.activeStates,
+        absoluteMode: els.chkAbsoluteMode.checked
+      });
+    }
+    if (state.activeJsonTab === 'arkui') {
+      return emitArkUI(doc);
+    }
+
+    const copy = deepClone(doc);
+    if (els.chkCompactAssets.checked && copy.assets) {
+      for (const key of Object.keys(copy.assets)) {
+        const c = copy.assets[key].content;
+        if (typeof c === 'string' && c.length > 90) {
+          copy.assets[key].content = c.slice(0, 90) + `... [已折叠，共 ${c.length} 字符]`;
+        }
+      }
+    }
+    return JSON.stringify(copy, null, 2);
+  }
+
+  function recomputeAndRender() {
+    if (!state.hydratedIrDoc || !state.l1Scene) return;
+
+    let doc = deepClone(state.hydratedIrDoc);
+    const stressMode = els.selStressMode.value;
+    if (stressMode && stressMode !== 'normal') {
+      doc = applyStressTestTexts(doc, stressMode);
+    }
+    doc = transformKeyValueFields(doc, els.selKvMode.value);
+    state.irDoc = doc;
+
+    renderStateControls();
+
+    const scalePct = Number(els.rngScale.value);
+    els.lblScale.textContent = `${scalePct}%`;
+    const targetW = Math.round(doc.meta.viewport.width * (scalePct / 100));
+
+    const opts = {
+      absoluteMode: els.chkAbsoluteMode.checked,
+      showGuides: els.chkShowLayoutGuides.checked,
+      viewportWidth: targetW,
+      activeStates: state.activeStates,
+      onTriggerState: (stateId) => {
+        state.activeStates[stateId] = !state.activeStates[stateId];
+        recomputeAndRender();
+      }
+    };
+
+    els.stageCompareLeft.innerHTML = state.rawSvg;
+    renderIR2ToDOM(state.irDoc, els.stageCompareRight, opts);
+    renderIR2ToDOM(state.irDoc, els.stagePreview, opts);
+
+    els.curtainBaseSvg.innerHTML = state.rawSvg;
+    renderIR2ToDOM(state.irDoc, els.curtainTopHtml, opts);
+    updateCurtainStyle();
+
+    // Run live DOM geometry fidelity check when in 100% scale + normal stress + default state
+    let fidelityRes = null;
+    const isBaselineMode = scalePct === 100 && stressMode === 'normal' && Object.values(state.activeStates).every(v => !v);
+    if (isBaselineMode && els.selKvMode.value === 'none') {
+      const measureEl = !els.stageCompareRight.closest('.view-pane').classList.contains('hidden')
+        ? els.stageCompareRight
+        : els.stagePreview;
+      if (measureEl && measureEl.firstElementChild) {
+        const snap = measureDomSnapshot(state.irDoc, measureEl, { platform: 'web' });
+        fidelityRes = verifyFidelity(state.irDoc, snap, { positionTol: 5, sizeTol: 6, textWidthTol: 22 });
+      }
+    }
+
+    const report = validateIR2(state.irDoc);
+    renderValidationReport(report, fidelityRes);
+    els.jsonOutput.value = formatOutputForView(state.irDoc);
+  }
+
+  function runPipeline() {
+    const raw = els.svgInput.value.trim();
+    if (!raw.includes('<svg')) {
+      setStatus('未检测到有效的 <svg> 标签。');
+      return;
+    }
+
+    state.rawSvg = raw;
+    state.activeStates = {};
+    els.sandbox.innerHTML = raw;
+    const svgEl = els.sandbox.querySelector('svg');
+    if (!svgEl) {
+      setStatus('SVG DOM 解析失败。');
+      return;
+    }
+
+    const platform = raw.includes('master_svg') ? 'mastergo' : raw.includes('figma') ? 'figma' : 'svg';
+    state.l1Scene = extractL1Scene(svgEl);
+    state.hydratedIrDoc = buildIR2Document(state.l1Scene, { sourcePlatform: platform });
+
+    renderOverlay(raw, state.l1Scene.flatNodes);
+    recomputeAndRender();
+
+    const s = validateIR2(state.irDoc).stats;
+    setStatus(`IR2 v2.2 构建完成（来源：${platform}）：${s.gridNodes} Grid、${s.assetCount} 资产、${s.tokenCount} Tokens、${s.stateCount} 交互态。`);
+  }
+
+  // Event listeners
+  els.fileInput.onchange = (e) => {
+    const file = e.target.files[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      els.svgInput.value = reader.result;
+      runPipeline();
+    };
+    reader.readAsText(file);
+  };
+
+  els.selFixture.onchange = () => {
+    const key = els.selFixture.value;
+    if (!key) return;
+    const bundled = ns.BuiltInFixtures && ns.BuiltInFixtures[key];
+    if (bundled) {
+      els.svgInput.value = bundled;
+      runPipeline();
+      return;
+    }
+    fetch(`./fixtures/${key}`)
+      .then(r => r.text())
+      .then(txt => {
+        els.svgInput.value = txt;
+        runPipeline();
+      })
+      .catch(() => setStatus(`加载样例 ${key} 失败。`));
+  };
+
+  document.getElementById('btnParse').onclick = runPipeline;
+  document.getElementById('btnClear').onclick = () => {
+    els.svgInput.value = '';
+    els.jsonOutput.value = '';
+    setStatus('已清空输入。');
+  };
+
+  document.getElementById('btnCopyIr').onclick = () => {
+    if (!state.irDoc) return;
+    const text = state.activeJsonTab === 'ir2' ? JSON.stringify(state.irDoc, null, 2) : els.jsonOutput.value;
+    navigator.clipboard?.writeText(text)
+      .then(() => setStatus('当前内容已复制到剪贴板。'))
+      .catch(() => {
+        els.jsonOutput.select();
+        document.execCommand('copy');
+      });
+  };
+
+  document.getElementById('btnDownloadIr').onclick = () => {
+    if (!state.irDoc) return;
+    const blob = new Blob([JSON.stringify(state.irDoc, null, 2)], { type: 'application/json' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = 'design-ir2.json';
+    a.click();
+    setStatus('已下载完整 design-ir2.json。');
+  };
+
+  document.getElementById('btnExportCleanPng').onclick = () => {
+    if (!state.l1Scene) return;
+    exportPng(state.rawSvg, state.l1Scene.flatNodes, state.l1Scene.viewport, {
+      annotated: false,
+      filename: 'ground-truth.png'
+    }).then(() => setStatus('已导出纯净原图 ground-truth.png。'));
+  };
+
+  document.getElementById('btnExportOcrPng').onclick = () => {
+    if (!state.l1Scene) return;
+    exportPng(state.rawSvg, state.l1Scene.flatNodes, state.l1Scene.viewport, {
+      annotated: true,
+      filename: 'annotated-for-ocr.png'
+    }).then(() => setStatus('已导出编号图 annotated-for-ocr.png。'));
+  };
+
+  document.getElementById('btnCopyVlmPrompt').onclick = () => {
+    if (!state.irDoc) return;
+    navigator.clipboard?.writeText(buildVlmPrompt(state.irDoc))
+      .then(() => setStatus('VLM 回填 Prompt 已复制到剪贴板。'));
+  };
+
+  document.getElementById('btnToggleHydrate').onclick = () => els.hydrateBar.classList.toggle('hidden');
+  document.getElementById('btnCloseHydrate').onclick = () => els.hydrateBar.classList.add('hidden');
+
+  document.getElementById('btnFillDemoPatch').onclick = () => {
+    const pending = (state.irDoc ? buildCompactManifest(state.irDoc).pendingOcrIds : []);
+    const demo = {};
+    pending.forEach((id, idx) => {
+      demo[id] = idx === 0 ? { content: '2026-04-26 13:00:00', fontSize: 12, role: 'dynamic_value' } : `识别文本_${id}`;
+    });
+    els.patchInput.value = JSON.stringify(demo, null, 2);
+    setStatus('已根据当前待回填 ID 填入示例映射。');
+  };
+
+  document.getElementById('btnApplyPatch').onclick = () => {
+    if (!state.hydratedIrDoc) {
+      setStatus('请先解析 SVG 生成 IR2，再执行回填。');
+      return;
+    }
+    try {
+      const patch = JSON.parse(els.patchInput.value.trim());
+      const { doc, updatedCount } = applyVlmPatch(state.hydratedIrDoc, patch);
+      state.hydratedIrDoc = doc;
+      recomputeAndRender();
+      setStatus(`VLM 回填完成：已更新 ${updatedCount} 个节点。`);
+    } catch (err) {
+      setStatus(`回填 JSON 解析失败：${err.message}`);
+    }
+  };
+
+  els.chkCompactAssets.onchange = () => {
+    if (state.irDoc) els.jsonOutput.value = formatOutputForView(state.irDoc);
+  };
+  els.chkAbsoluteMode.onchange = recomputeAndRender;
+  els.chkShowLayoutGuides.onchange = recomputeAndRender;
+  els.selStressMode.onchange = recomputeAndRender;
+  els.selKvMode.onchange = recomputeAndRender;
+  els.rngScale.oninput = recomputeAndRender;
+  els.rngCurtain.oninput = updateCurtainStyle;
+  els.rngOpacity.oninput = updateCurtainStyle;
+
+  document.querySelectorAll('[data-tab]').forEach(btn => {
+    btn.onclick = () => {
+      document.querySelectorAll('[data-tab]').forEach(b => b.classList.remove('active'));
+      btn.classList.add('active');
+      state.activeMidTab = btn.dataset.tab;
+
+      document.getElementById('viewSideBySide').classList.toggle('hidden', state.activeMidTab !== 'sidebyside');
+      document.getElementById('viewCurtain').classList.toggle('hidden', state.activeMidTab !== 'curtain');
+      document.getElementById('viewOverlay').classList.toggle('hidden', state.activeMidTab !== 'overlay');
+      document.getElementById('viewPreview').classList.toggle('hidden', state.activeMidTab !== 'preview');
+      els.curtainControls.classList.toggle('hidden', state.activeMidTab !== 'curtain');
+      els.overlayLegend.classList.toggle('hidden', state.activeMidTab !== 'overlay');
+      els.previewModeWrap.classList.toggle('hidden', state.activeMidTab === 'overlay');
+    };
+  });
+
+  document.querySelectorAll('[data-json-tab]').forEach(btn => {
+    btn.onclick = () => {
+      document.querySelectorAll('[data-json-tab]').forEach(b => b.classList.remove('active'));
+      btn.classList.add('active');
+      state.activeJsonTab = btn.dataset.jsonTab;
+      els.compactAssetsWrap.classList.toggle('hidden', state.activeJsonTab !== 'ir2');
+      if (state.irDoc) els.jsonOutput.value = formatOutputForView(state.irDoc);
+    };
+  });
+
+  // Auto-load first fixture on startup for instant visualization
+  if (ns.BuiltInFixtures && ns.BuiltInFixtures['ship-card.svg']) {
+    els.selFixture.value = 'ship-card.svg';
+    els.svgInput.value = ns.BuiltInFixtures['ship-card.svg'];
+    runPipeline();
+  }
+})(window.IR2);

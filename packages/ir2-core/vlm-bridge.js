@@ -1,0 +1,424 @@
+(function (root, factory) {
+  const isNode = typeof module === 'object' && module.exports;
+  const utils = isNode ? require('./utils') : root.IR2.Utils;
+  const api = factory(utils);
+  if (isNode) {
+    module.exports = api;
+  }
+  if (root) {
+    root.IR2 = root.IR2 || {};
+    root.IR2.VlmBridge = api;
+  }
+})(typeof globalThis !== 'undefined' ? globalThis : window, function (Utils) {
+  const { deepClone } = Utils;
+
+  const KV_REGEX = /^([^:：]{1,12}[：:])\s*(.*)$/;
+
+  function exportPng(rawSvg, flatNodes, viewport, { annotated = true, filename = 'annotated-for-ocr.png', download = true } = {}) {
+    let labelsSvg = '';
+    if (annotated) {
+      const targets = flatNodes.filter(n => n.type === 'Text' && n.needsOcr);
+      labelsSvg = targets.map(n => {
+        const b = n.boundingBox;
+        const tagW = n.id.length * 7 + 6;
+        const tagY = Math.max(0, b.y - 12);
+        return `
+          <rect x="${b.x}" y="${b.y}" width="${b.width}" height="${b.height}" fill="none" stroke="#ff4d4f" stroke-width="1"/>
+          <rect x="${b.x}" y="${tagY}" width="${tagW}" height="12" fill="#ff4d4f"/>
+          <text x="${b.x + 3}" y="${tagY + 9}" font-size="9.5" font-family="monospace" fill="#ffffff">${n.id}</text>
+        `;
+      }).join('');
+    }
+
+    const cleanSvg = rawSvg
+      .replace(/<foreignObject[\s\S]*?<\/foreignObject>/gi, '')
+      .replace(/\sclip-path="url\(#[^"]+\)"/gi, '');
+
+    const finalSvg = annotated ? cleanSvg.replace(/<\/svg>\s*$/i, labelsSvg + '</svg>') : cleanSvg;
+    const blob = new Blob([finalSvg], { type: 'image/svg+xml;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+
+    return new Promise((resolve, reject) => {
+      const img = new Image();
+      img.onload = () => {
+        const scale = 2;
+        const canvas = document.createElement('canvas');
+        canvas.width = viewport.width * scale;
+        canvas.height = viewport.height * scale;
+        const ctx = canvas.getContext('2d');
+        ctx.scale(scale, scale);
+        ctx.drawImage(img, 0, 0);
+        URL.revokeObjectURL(url);
+
+        const dataUrl = canvas.toDataURL('image/png');
+        if (download) {
+          const a = document.createElement('a');
+          a.href = dataUrl;
+          a.download = filename;
+          a.click();
+        }
+        resolve(dataUrl);
+      };
+      img.onerror = (err) => {
+        URL.revokeObjectURL(url);
+        reject(err);
+      };
+      img.src = url;
+    });
+  }
+
+  function buildCompactManifest(irDoc) {
+    const items = [];
+    function walk(node) {
+      if (
+        node.type === 'Text' ||
+        node.type === 'Vector' ||
+        node.type === 'Image' ||
+        node.type === 'Switch' ||
+        node.style?.fills ||
+        node.style?.backdropFilters
+      ) {
+        items.push({
+          id: node.id,
+          name: node.name,
+          type: node.type,
+          bbox: node.layout.boundingBox,
+          responsive: node.layout.responsive,
+          needsOcr: Boolean(node.meta?.needsOcr),
+          currentText: node.type === 'Text' ? node.text?.content : undefined,
+          overflowPolicy: node.type === 'Text' ? node.text?.overflowPolicy : undefined,
+          dataBinding: node.meta?.dataBinding,
+          interactive: node.meta?.interactive,
+          effects: {
+            hasGradient: Boolean(node.style?.fills?.some(f => f.type.includes('Gradient'))),
+            hasBlur: Boolean(node.style?.backdropFilters?.length),
+            hasShadow: Boolean(node.style?.shadows?.length),
+            hasBorder: Boolean(node.style?.border)
+          }
+        });
+      }
+      if (node.children) node.children.forEach(walk);
+    }
+    walk(irDoc.root);
+    return {
+      schemaVersion: irDoc.schemaVersion,
+      viewport: irDoc.meta.viewport,
+      pendingOcrIds: items.filter(i => i.needsOcr).map(i => i.id),
+      states: (irDoc.states || []).map(s => ({ id: s.id, kind: s.kind, triggerNodeId: s.triggerNodeId })),
+      elements: items
+    };
+  }
+
+  function buildVlmPrompt(irDoc) {
+    const manifest = buildCompactManifest(irDoc);
+    return [
+      '请结合我上传的「纯净原图 PNG」与「带红框编号图 PNG」，精准识别以下编号对应的真实文本、排版策略与交互语义。',
+      '要求：',
+      '1. 仅输出合法 JSON，不要附带任何解释。',
+      '2. 普通文本输出 "T1": "文字"；若需要补充字号/字重/溢出策略/组件语义，可输出对象：',
+      '   "T1": {"content": "友联6", "fontWeight": 600, "fontSize": 20, "role": "dynamic_value", "semanticRole": "title", "overflowPolicy": {"mode": "ellipsis", "maxLines": 1}}',
+      '   role 可选值：static_label / dynamic_value / kv_pair',
+      '   overflowPolicy.mode 可选值：ellipsis / wrap / shrink',
+      '   interactiveState 可选示例：{"kind": "switch" | "collapsible" | "button", "stateKey": "..."}',
+      `3. 待识别编号列表：${JSON.stringify(manifest.pendingOcrIds)}`
+    ].join('\n');
+  }
+
+  function applyVlmPatch(irDoc, patchObj) {
+    const nextDoc = deepClone(irDoc);
+    const textMap = patchObj.texts && typeof patchObj.texts === 'object' ? patchObj.texts : patchObj;
+    let updatedCount = 0;
+
+    function walk(node) {
+      if (Object.prototype.hasOwnProperty.call(textMap, node.id)) {
+        const entry = textMap[node.id];
+        if (node.type === 'Text') {
+          const newText = typeof entry === 'string' ? entry : entry?.content;
+          if (typeof newText === 'string') {
+            node.text.content = newText;
+            node.text.ocrConfidence = 0.99;
+
+            if (/^[\d:.,°%\s+-]+$/.test(newText.trim())) {
+              node.text.style.fontVariantNumeric = 'tabular-nums';
+            }
+            if (typeof entry === 'object') {
+              if (entry.fontWeight) node.text.style.fontWeight = entry.fontWeight;
+              if (entry.fontSize) node.text.style.fontSize = entry.fontSize;
+              if (entry.overflowPolicy) {
+                node.text.overflowPolicy = entry.overflowPolicy;
+                if (entry.overflowPolicy.mode === 'ellipsis') {
+                  node.text.style.maxLines = entry.overflowPolicy.maxLines || 1;
+                  node.text.style.textOverflow = 'ellipsis';
+                } else {
+                  delete node.text.style.maxLines;
+                  delete node.text.style.textOverflow;
+                  node.text.style.whiteSpace = 'normal';
+                }
+              }
+            }
+
+            const kvMatch = newText.match(KV_REGEX);
+            if (kvMatch) {
+              node.meta.dataBinding = {
+                role: kvMatch[2] ? 'kv_pair' : 'static_label',
+                staticLabel: kvMatch[1],
+                dynamicSample: kvMatch[2] || ''
+              };
+            } else if (typeof entry === 'object' && entry.role) {
+              node.meta.dataBinding = { role: entry.role };
+            }
+
+            delete node.meta.needsOcr;
+            updatedCount++;
+          }
+        }
+        if (typeof entry === 'object') {
+          if (entry.semanticRole) node.meta.semanticRole = entry.semanticRole;
+          if (entry.interactiveState) node.meta.interactive = entry.interactiveState;
+        }
+      }
+      if (node.children) node.children.forEach(walk);
+    }
+
+    walk(nextDoc.root);
+    return { doc: nextDoc, updatedCount };
+  }
+
+  function transformKeyValueFields(irDoc, kvMode = 'none') {
+    const nextDoc = deepClone(irDoc);
+    if (kvMode === 'none') return nextDoc;
+
+    function transformNode(node) {
+      if (node.type === 'Text' && node.text?.content) {
+        const m = node.text.content.match(KV_REGEX);
+        if (m) {
+          const labelPart = m[1];
+          const valuePart = m[2] || '';
+
+          if (kvMode === 'spans') {
+            node.text.spans = [
+              {
+                content: labelPart,
+                role: 'static_label',
+                styleOverride: { fill: { type: 'solid', color: { value: 'rgba(255, 255, 255, 0.72)' } } }
+              },
+              ...(valuePart ? [{
+                content: valuePart,
+                role: 'dynamic_value',
+                styleOverride: {
+                  fontWeight: 500,
+                  fontVariantNumeric: /[\d]/.test(valuePart) ? 'tabular-nums' : 'normal'
+                }
+              }] : [])
+            ];
+            return node;
+          }
+
+          const baseStyle = deepClone(node.text.style);
+          const isLabelRight = kvMode === 'row-label-right';
+          const isBetween = kvMode === 'row-between';
+
+          const labelNode = {
+            id: `${node.id}_label`,
+            type: 'Text',
+            layout: {
+              boundingBox: node.layout.boundingBox,
+              width: isLabelRight ? { mode: 'fixed', value: 56 } : { mode: 'hug' },
+              height: { mode: 'hug' },
+              flexShrink: 0,
+              responsive: { policy: 'fixed' }
+            },
+            text: {
+              content: labelPart,
+              overflowPolicy: { mode: 'ellipsis', maxLines: 1 },
+              style: {
+                ...baseStyle,
+                textAlign: isLabelRight ? 'right' : 'left',
+                fill: { type: 'solid', color: { value: 'rgba(255, 255, 255, 0.75)' } }
+              }
+            },
+            meta: {
+              renderMode: 'native',
+              dataBinding: { role: 'static_label' }
+            }
+          };
+
+          const valueNode = {
+            id: `${node.id}_value`,
+            type: 'Text',
+            layout: {
+              boundingBox: node.layout.boundingBox,
+              width: isBetween ? { mode: 'hug' } : { mode: 'fill', weight: 1 },
+              height: { mode: 'hug' },
+              flexGrow: isBetween ? 0 : 1,
+              flexShrink: 1,
+              minWidth: { mode: 'fixed', value: 0 },
+              responsive: { policy: 'fluid' }
+            },
+            text: {
+              content: valuePart || '--',
+              overflowPolicy: { mode: 'wrap', maxLines: 0 },
+              style: {
+                ...baseStyle,
+                fontWeight: 500,
+                textAlign: isBetween ? 'right' : 'left',
+                fontVariantNumeric: /[\d]/.test(valuePart) ? 'tabular-nums' : 'normal',
+                whiteSpace: 'normal',
+                wordBreak: 'break-word'
+              }
+            },
+            meta: {
+              renderMode: 'native',
+              dataBinding: { role: 'dynamic_value', placeholder: !valuePart }
+            }
+          };
+
+          return {
+            id: `${node.id}_kv`,
+            name: `KV字段:${labelPart}`,
+            type: 'Row',
+            layout: {
+              boundingBox: node.layout.boundingBox,
+              width: { mode: 'fill' },
+              height: { mode: 'hug' },
+              alignItems: 'start',
+              justifyContent: isBetween ? 'space-between' : 'start',
+              gap: isLabelRight ? 6 : 4,
+              responsive: { policy: 'fluid' }
+            },
+            meta: {
+              renderMode: 'native',
+              semanticRole: 'kv_field',
+              dataBinding: { role: 'kv_pair', staticLabel: labelPart, dynamicSample: valuePart }
+            },
+            children: [labelNode, valueNode]
+          };
+        }
+      }
+
+      if (Array.isArray(node.children)) {
+        node.children = node.children.map(transformNode);
+      }
+      return node;
+    }
+
+    nextDoc.root = transformNode(nextDoc.root);
+    return nextDoc;
+  }
+
+  /**
+   * Generic stress test mutator across ANY SVG:
+   * mode: 'normal' | 'empty' | 'long' | 'unbroken'
+   */
+  function applyStressTestTexts(irDoc, mode = 'long') {
+    const nextDoc = deepClone(irDoc);
+    if (!mode || mode === 'normal') return nextDoc;
+
+    function mutateText(node, orig) {
+      const text = orig || '';
+      const kv = text.match(KV_REGEX);
+
+      if (mode === 'empty') {
+        if (kv) return `${kv[1]} --`;
+        if (node.meta?.dataBinding?.role === 'dynamic_value' || /^[\d.\s]+/.test(text)) return '--';
+        return text;
+      }
+
+      if (mode === 'unbroken') {
+        if (kv) return `${kv[1]}LONG_TOKEN_1234567890_ABCDEFGHIJKLMNOPQRSTUVWXYZ_99999`;
+        if (/^[\d.,:°\s+-]+/.test(text)) return '41246818000998877665544332211';
+        return `${text.replace(/\s+/g, '')}_UNBROKEN_STRESS_TEST_STRING_001122334455`;
+      }
+
+      // mode === 'long'
+      if (kv) {
+        const val = kv[2] || '示例值';
+        return `${kv[1]}${val}（超长自适应扩展测试文本与单位补充说明）`;
+      }
+      if (/^[\d.]+(\s*[a-zA-Z°%]+)?$/.test(text.trim())) {
+        return `${text.trim()} (Max +999.99%)`;
+      }
+      if (text.length <= 4) {
+        return `${text}（超长标签状态自适应校验）`;
+      }
+      return `${text} —— 超长文本抗压测试与多端自动折行截断验证场景`;
+    }
+
+    function walk(node) {
+      if (node.type === 'Text' && node.text) {
+        node.text.content = mutateText(node, node.text.content);
+        delete node.text.spans;
+      }
+      if (node.children) node.children.forEach(walk);
+    }
+
+    walk(nextDoc.root);
+    return nextDoc;
+  }
+
+  /** Diff two IR2 documents (e.g. default vs collapsed/toggled SVG) into a state patch definition */
+  function diffStatesFromIR(baseIr, altIr, stateName = 'alt_state') {
+    const baseMap = new Map();
+    const altMap = new Map();
+
+    function indexNodes(node, map) {
+      map.set(node.id, node);
+      if (node.children) node.children.forEach(c => indexNodes(c, map));
+    }
+
+    indexNodes(baseIr.root, baseMap);
+    indexNodes(altIr.root, altMap);
+
+    const patches = [];
+    for (const [id, bNode] of baseMap.entries()) {
+      const aNode = altMap.get(id);
+      if (!aNode) {
+        patches.push({ targetId: id, visible: false });
+        continue;
+      }
+      const patch = { targetId: id };
+      let changed = false;
+
+      if (JSON.stringify(bNode.style || {}) !== JSON.stringify(aNode.style || {})) {
+        patch.style = deepClone(aNode.style || {});
+        changed = true;
+      }
+      if (bNode.type === 'Text' && bNode.text?.content !== aNode.text?.content) {
+        patch.text = { content: aNode.text?.content || '' };
+        changed = true;
+      }
+      if (
+        bNode.layout?.boundingBox &&
+        aNode.layout?.boundingBox &&
+        (Math.abs(bNode.layout.boundingBox.width - aNode.layout.boundingBox.width) > 2 ||
+          Math.abs(bNode.layout.boundingBox.height - aNode.layout.boundingBox.height) > 2)
+      ) {
+        patch.layout = {
+          width: aNode.layout.width,
+          height: aNode.layout.height
+        };
+        changed = true;
+      }
+      if (changed) patches.push(patch);
+    }
+
+    return {
+      id: stateName,
+      kind: 'custom',
+      name: stateName,
+      stateKey: stateName,
+      defaultActive: false,
+      patches
+    };
+  }
+
+  return {
+    exportPng,
+    buildCompactManifest,
+    buildVlmPrompt,
+    applyVlmPatch,
+    transformKeyValueFields,
+    applyStressTestTexts,
+    diffStatesFromIR
+  };
+});

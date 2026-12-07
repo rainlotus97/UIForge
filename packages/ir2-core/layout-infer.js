@@ -1,0 +1,1156 @@
+(function (root, factory) {
+  const isNode = typeof module === 'object' && module.exports;
+  const utils = isNode ? require('./utils') : root.IR2.Utils;
+  const api = factory(utils);
+  if (isNode) {
+    module.exports = api;
+  }
+  if (root) {
+    root.IR2 = root.IR2 || {};
+    root.IR2.LayoutInfer = api;
+  }
+})(typeof globalThis !== 'undefined' ? globalThis : window, function (Utils) {
+  const { round, boxesMatch, boxesOverlap, boxContains, unionBox, deepClone } = Utils;
+
+  let virtualCounter = 1;
+
+  function inferResponsivePolicy(node) {
+    const bb = node.layout.boundingBox;
+    if (node.type === 'Vector' || node.type === 'Divider' || node.type === 'Switch') {
+      return { policy: 'fixed' };
+    }
+    if (node.type === 'Image' || node.aspectRatio || (node.style?.borderRadius?.topLeft >= 9999)) {
+      return {
+        policy: 'proportional',
+        aspectRatio: node.aspectRatio || (bb.height > 0 ? round(bb.width / bb.height, 3) : 1)
+      };
+    }
+    if (node.type === 'Box' && bb.width <= 120 && bb.height <= 44) {
+      return { policy: 'fixed' };
+    }
+    return { policy: 'fluid' };
+  }
+
+  function toInitialIRNode(item) {
+    const bb = item.boundingBox;
+    const node = {
+      id: item.id,
+      ...(item.name ? { name: item.name } : {}),
+      type: item.type,
+      layout: {
+        boundingBox: { ...bb },
+        width: { mode: 'fixed', value: bb.width },
+        height: { mode: 'fixed', value: bb.height },
+        ...(item.aspectRatio ? { aspectRatio: item.aspectRatio } : {}),
+        ...(item.clipsContent ? { clipsContent: true } : {})
+      },
+      ...(item.style ? { style: deepClone(item.style) } : {}),
+      ...(item.text ? { text: deepClone(item.text) } : {}),
+      ...(item.media ? { media: deepClone(item.media) } : {}),
+      meta: {
+        renderMode: item.type === 'Vector' ? 'svg_inline' : 'native',
+        ...(item.needsOcr ? { needsOcr: true } : {}),
+        ...(item._groupId ? { groupId: item._groupId } : {}),
+        sourceRef: { rawIds: item._rawIds || [item.id] },
+        ...(item.unparsedEffects && item.unparsedEffects.length > 0 ? { unparsedEffects: item.unparsedEffects } : {})
+      }
+    };
+
+    if (item.type === 'Box') node.children = [];
+    if (item.type === 'Text') {
+      node.layout.width = { mode: 'hug' };
+      node.layout.height = { mode: 'hug' };
+      node.layout.flexShrink = 1;
+      node.layout.minWidth = { mode: 'fixed', value: 0 };
+      if (node.text && node.text.style && !node.text.style.lineHeight) {
+        const fs = node.text.style.fontSize || 14;
+        if (bb.height > 0 && bb.height <= fs * 1.8) {
+          node.text.style.lineHeight = { value: round(Math.max(fs, bb.height), 1), unit: 'px' };
+        }
+      }
+    }
+    if (item.aspectRatio) {
+      node.aspectRatio = item.aspectRatio;
+    }
+    node.layout.responsive = inferResponsivePolicy(node);
+    if (node.layout.responsive.policy === 'fixed' || node.layout.responsive.policy === 'proportional') {
+      node.layout.flexShrink = 0;
+    }
+    return node;
+  }
+
+  /** Stage 2: Build containment tree by area and geometric containment */
+  function buildContainmentTree(viewport, flatIRNodes) {
+    const root = {
+      id: 'root_canvas',
+      name: '画板根节点',
+      type: 'Box',
+      layout: {
+        boundingBox: { ...viewport },
+        width: { mode: 'fixed', value: viewport.width },
+        height: { mode: 'hug' },
+        minHeight: { mode: 'fixed', value: viewport.height },
+        responsive: { policy: 'fluid' }
+      },
+      meta: { renderMode: 'native', sourceRef: { rawIds: ['root'] } },
+      children: []
+    };
+
+    const containers = [...flatIRNodes.filter(n => n.type === 'Box'), root]
+      .sort((a, b) => {
+        const areaDiff = (b.layout.boundingBox.width * b.layout.boundingBox.height) -
+          (a.layout.boundingBox.width * a.layout.boundingBox.height);
+        if (areaDiff !== 0) return areaDiff;
+        if (a === root) return 1;
+        if (b === root) return -1;
+        return 0;
+      });
+
+    for (const node of flatIRNodes) {
+      let bestParent = root;
+      let bestArea = Infinity;
+      const area = node.layout.boundingBox.width * node.layout.boundingBox.height;
+
+      for (const cand of containers) {
+        if (cand === node) continue;
+        const candArea = cand.layout.boundingBox.width * cand.layout.boundingBox.height;
+        if (candArea > area && candArea < bestArea && boxContains(cand.layout.boundingBox, node.layout.boundingBox, 3)) {
+          bestParent = cand;
+          bestArea = candArea;
+        }
+      }
+      bestParent.children = bestParent.children || [];
+      bestParent.children.push(node);
+    }
+
+    if (
+      root.children.length === 1 &&
+      root.children[0].type === 'Box' &&
+      boxesMatch(root.children[0].layout.boundingBox, viewport, 4)
+    ) {
+      const mainCard = root.children[0];
+      mainCard.layout.height = { mode: 'hug' };
+      mainCard.layout.minHeight = { mode: 'fixed', value: viewport.height };
+      mainCard.layout.responsive = { policy: 'fluid' };
+      return mainCard;
+    }
+    return root;
+  }
+
+  function groupByProjection(sortedNodes, posKey, sizeKey, overlapTol = 2) {
+    const bands = [];
+    let current = [sortedNodes[0]];
+    let maxEnd = sortedNodes[0].layout.boundingBox[posKey] + sortedNodes[0].layout.boundingBox[sizeKey];
+
+    for (let i = 1; i < sortedNodes.length; i++) {
+      const n = sortedNodes[i];
+      const start = n.layout.boundingBox[posKey];
+      const end = start + n.layout.boundingBox[sizeKey];
+      if (start < maxEnd - overlapTol) {
+        current.push(n);
+        maxEnd = Math.max(maxEnd, end);
+      } else {
+        bands.push(current);
+        current = [n];
+        maxEnd = end;
+      }
+    }
+    bands.push(current);
+    return bands;
+  }
+
+  function splitBandIntoHorizontalClusters(bandNodes, gapThreshold = 24) {
+    const sorted = [...bandNodes].sort((a, b) => a.layout.boundingBox.x - b.layout.boundingBox.x);
+    const clusters = [];
+    let current = [sorted[0]];
+    let maxRight = sorted[0].layout.boundingBox.x + sorted[0].layout.boundingBox.width;
+
+    for (let i = 1; i < sorted.length; i++) {
+      const n = sorted[i];
+      const gap = n.layout.boundingBox.x - maxRight;
+      if (gap <= gapThreshold) {
+        current.push(n);
+        maxRight = Math.max(maxRight, n.layout.boundingBox.x + n.layout.boundingBox.width);
+      } else {
+        clusters.push({ nodes: current, box: unionBox(current.map(c => c.layout.boundingBox)) });
+        current = [n];
+        maxRight = n.layout.boundingBox.x + n.layout.boundingBox.width;
+      }
+    }
+    clusters.push({ nodes: current, box: unionBox(current.map(c => c.layout.boundingBox)) });
+    return clusters;
+  }
+
+  function computeGaps(boxes, posKey, sizeKey) {
+    const gaps = [];
+    for (let i = 1; i < boxes.length; i++) {
+      gaps.push(Math.max(0, round(boxes[i][posKey] - (boxes[i - 1][posKey] + boxes[i - 1][sizeKey]))));
+    }
+    return gaps;
+  }
+
+  function computePaddingInsets(parentBox, children, borderWidth = 0) {
+    const u = unionBox(children.map(c => c.layout.boundingBox));
+    const bw = Math.max(0, round(borderWidth));
+    const top = Math.max(0, round(u.y - parentBox.y) - bw);
+    let right = Math.max(0, round((parentBox.x + parentBox.width) - (u.x + u.width)) - bw);
+    const bottom = Math.max(0, round((parentBox.y + parentBox.height) - (u.y + u.height)) - bw);
+    const left = Math.max(0, round(u.x - parentBox.x) - bw);
+    // Clamp inflated right padding for left-aligned cards so text doesn't falsely wrap
+    if (left > 0 && left <= 28 && right > left * 2 && right > 24) {
+      right = left;
+    }
+    if (top === 0 && right === 0 && bottom === 0 && left === 0) return undefined;
+    return { top, right, bottom, left };
+  }
+
+  /** Apply heterogeneous gaps cleanly via base gap = minGap + per-child margin */
+  function applyHeterogeneousSpacing(children, axis = 'y') {
+    if (!children || children.length < 2) return 0;
+    const posKey = axis === 'y' ? 'y' : 'x';
+    const sizeKey = axis === 'y' ? 'height' : 'width';
+    const boxes = children.map(c => c.layout.boundingBox);
+    const gaps = computeGaps(boxes, posKey, sizeKey);
+    const minGap = Math.min(...gaps);
+    const maxGap = Math.max(...gaps);
+
+    if (maxGap - minGap <= 4) {
+      const avg = round(gaps.reduce((s, v) => s + v, 0) / gaps.length);
+      return Math.max(0, avg);
+    }
+
+    const baseGap = Math.max(0, round(minGap));
+    for (let i = 1; i < children.length; i++) {
+      const extra = round(gaps[i - 1] - baseGap);
+      if (extra > 1) {
+        const m = children[i].layout.margin || { top: 0, right: 0, bottom: 0, left: 0 };
+        if (axis === 'y') m.top = (m.top || 0) + extra;
+        else m.left = (m.left || 0) + extra;
+        children[i].layout.margin = m;
+      }
+    }
+    return baseGap;
+  }
+
+  function inferColumnCrossAlign(parentBox, children) {
+    if (!children || children.length === 0) return 'stretch';
+    const hasWide = children.some(c => c.layout.boundingBox.width >= parentBox.width * 0.78);
+    if (hasWide) return 'stretch';
+
+    const lefts = children.map(c => c.layout.boundingBox.x);
+    const centers = children.map(c => c.layout.boundingBox.x + c.layout.boundingBox.width / 2);
+    const rights = children.map(c => c.layout.boundingBox.x + c.layout.boundingBox.width);
+
+    const spread = (arr) => Math.max(...arr) - Math.min(...arr);
+    const lSpread = spread(lefts);
+    const cSpread = spread(centers);
+    const rSpread = spread(rights);
+
+    if (lSpread <= 6 && lSpread <= cSpread && lSpread <= rSpread) return 'start';
+    if (cSpread <= 6 && cSpread <= rSpread) return 'center';
+    if (rSpread <= 6) return 'end';
+    return 'start';
+  }
+
+  function inferRowCrossAlign(children) {
+    if (!children || children.length <= 1) return 'center';
+    const tops = children.map(c => c.layout.boundingBox.y);
+    const centers = children.map(c => c.layout.boundingBox.y + c.layout.boundingBox.height / 2);
+    const bottoms = children.map(c => c.layout.boundingBox.y + c.layout.boundingBox.height);
+
+    const spread = (arr) => Math.max(...arr) - Math.min(...arr);
+    const cSpread = spread(centers);
+    const tSpread = spread(tops);
+    const bSpread = spread(bottoms);
+
+    if (cSpread <= 5) return 'center';
+    if (tSpread <= 4 && tSpread < cSpread) return 'start';
+    if (bSpread <= 4 && bSpread < cSpread) return 'end';
+    return 'start';
+  }
+
+  function makeVirtualContainer(id, type, children, extraLayout = {}) {
+    const box = unionBox(children.map(c => c.layout.boundingBox));
+    return {
+      id,
+      type,
+      layout: {
+        boundingBox: box,
+        width: { mode: 'hug' },
+        height: { mode: 'hug' },
+        responsive: { policy: 'fluid' },
+        ...extraLayout
+      },
+      meta: { renderMode: 'native' },
+      children
+    };
+  }
+
+  function buildCompositeMetricCell(topNodes, bottomNodes) {
+    const topSorted = [...topNodes].sort((a, b) => a.layout.boundingBox.x - b.layout.boundingBox.x);
+    const bottomSorted = [...bottomNodes].sort((a, b) => a.layout.boundingBox.x - b.layout.boundingBox.x);
+
+    const topBox = unionBox(topSorted.map(n => n.layout.boundingBox));
+    const bottomBox = unionBox(bottomSorted.map(n => n.layout.boundingBox));
+    const vGap = Math.max(0, round(bottomBox.y - (topBox.y + topBox.height)));
+
+    if (
+      topSorted.length === 2 &&
+      (topSorted[0].type === 'Vector' || topSorted[0].type === 'Image') &&
+      topSorted[1].type === 'Text'
+    ) {
+      const icon = topSorted[0];
+      const label = topSorted[1];
+      const valNode = bottomSorted.length === 1 ? bottomSorted[0] : buildRowFromNodes(bottomSorted);
+      const ib = icon.layout.boundingBox;
+      const lb = label.layout.boundingBox;
+      const vb = valNode.layout.boundingBox;
+
+      const alignedWithLabel = Math.abs(vb.x - lb.x) <= 8 && vb.x >= ib.x + ib.width - 2;
+      if (alignedWithLabel) {
+        const hGap = Math.max(4, round(lb.x - (ib.x + ib.width)));
+        const iconOffsetTop = Math.max(0, round((lb.y + lb.height / 2) - (ib.y + ib.height / 2)));
+        if (iconOffsetTop > 0 && iconOffsetTop <= 6) {
+          icon.layout.margin = { top: iconOffsetTop, right: 0, bottom: 0, left: 0 };
+        }
+        const rightCol = makeVirtualContainer(
+          `metric_text_${virtualCounter++}`,
+          'Column',
+          [label, valNode],
+          {
+            width: { mode: 'fill', weight: 1 },
+            minWidth: { mode: 'fixed', value: 0 },
+            alignItems: 'start',
+            gap: Math.max(2, round(vb.y - (lb.y + lb.height)))
+          }
+        );
+        return makeVirtualContainer(
+          `metric_indented_${virtualCounter++}`,
+          'Row',
+          [icon, rightCol],
+          {
+            width: { mode: 'fill' },
+            alignItems: 'start',
+            gap: hGap
+          }
+        );
+      }
+    }
+
+    const topEl = topSorted.length === 1 ? topSorted[0] : buildRowFromNodes(topSorted);
+    const bottomEl = bottomSorted.length === 1 ? bottomSorted[0] : buildRowFromNodes(bottomSorted);
+
+    const topCenterX = topBox.x + topBox.width / 2;
+    const bottomCenterX = bottomBox.x + bottomBox.width / 2;
+    const topRightX = topBox.x + topBox.width;
+    const bottomRightX = bottomBox.x + bottomBox.width;
+
+    let alignItems = 'start';
+    if (Math.abs(bottomBox.x - topBox.x) <= 8) alignItems = 'start';
+    else if (Math.abs(bottomCenterX - topCenterX) <= 8) alignItems = 'center';
+    else if (Math.abs(bottomRightX - topRightX) <= 8) alignItems = 'end';
+
+    return makeVirtualContainer(
+      `metric_stack_${virtualCounter++}`,
+      'Column',
+      [topEl, bottomEl],
+      {
+        width: { mode: 'fill' },
+        alignItems,
+        gap: vGap
+      }
+    );
+  }
+
+  function buildRowFromNodes(nodes, parentWidth = 0) {
+    if (nodes.length === 1) return nodes[0];
+    const sorted = [...nodes].sort((a, b) => a.layout.boundingBox.x - b.layout.boundingBox.x);
+    const boxes = sorted.map(n => n.layout.boundingBox);
+    const gaps = computeGaps(boxes, 'x', 'width');
+
+    if (sorted.length >= 3) {
+      const maxGap = Math.max(...gaps);
+      const minGap = Math.min(...gaps);
+      if (maxGap > Math.max(36, minGap * 2.5)) {
+        const splitIdx = gaps.indexOf(maxGap);
+        const leftPart = sorted.slice(0, splitIdx + 1);
+        const rightPart = sorted.slice(splitIdx + 1);
+        const leftNode = buildRowFromNodes(leftPart);
+        const rightNode = buildRowFromNodes(rightPart);
+        leftNode.layout.flexShrink = 1;
+        leftNode.layout.minWidth = { mode: 'fixed', value: 0 };
+        const align = inferRowCrossAlign([leftNode, rightNode]);
+        return makeVirtualContainer(
+          `row_split_${virtualCounter++}`,
+          'Row',
+          [leftNode, rightNode],
+          {
+            width: { mode: 'fill' },
+            justifyContent: 'space-between',
+            alignItems: align,
+            gap: 12
+          }
+        );
+      }
+    }
+
+    const rowBox = unionBox(boxes);
+    const isEdgeToEdge = parentWidth > 0 && rowBox.width >= parentWidth * 0.85;
+    const isSpaceBetween = sorted.length === 2 && isEdgeToEdge && gaps[0] >= 16;
+    const alignItems = inferRowCrossAlign(sorted);
+
+    // If alignItems is 'start' and a child's y differs by > 4px from rowBox.y, preserve vertical offset via margin.top
+    if (alignItems === 'start') {
+      for (const ch of sorted) {
+        const dy = round(ch.layout.boundingBox.y - rowBox.y);
+        if (dy > 3) {
+          ch.layout.margin = { ...(ch.layout.margin || { top: 0, right: 0, bottom: 0, left: 0 }), top: dy };
+        }
+      }
+    }
+
+    if (isSpaceBetween) {
+      if (sorted[0].type === 'Text' || sorted[0].type === 'Column') {
+        sorted[0].layout.flexShrink = 1;
+        sorted[0].layout.minWidth = { mode: 'fixed', value: 0 };
+      }
+      return makeVirtualContainer(`row_${virtualCounter++}`, 'Row', sorted, {
+        width: { mode: 'fill' },
+        maxWidth: { mode: 'percent', value: 100 },
+        alignItems,
+        justifyContent: 'space-between',
+        gap: 12
+      });
+    }
+
+    // Equal-card Row spanning edge-to-edge (e.g. 3-column KPI cards) -> flex fill(weight:1)
+    if (isEdgeToEdge && sorted.length >= 2 && sorted.every(n => n.type === 'Column' || n.type === 'Box')) {
+      for (const card of sorted) {
+        card.layout.width = { mode: 'fill', weight: 1 };
+        card.layout.minWidth = { mode: 'fixed', value: 0 };
+        card.layout.flexShrink = 1;
+      }
+      const gap = applyHeterogeneousSpacing(sorted, 'x');
+      return makeVirtualContainer(`row_${virtualCounter++}`, 'Row', sorted, {
+        width: { mode: 'fill' },
+        maxWidth: { mode: 'percent', value: 100 },
+        alignItems,
+        gap
+      });
+    }
+
+    const gap = applyHeterogeneousSpacing(sorted, 'x');
+    return makeVirtualContainer(`row_${virtualCounter++}`, 'Row', sorted, {
+      width: { mode: 'hug' },
+      maxWidth: { mode: 'percent', value: 100 },
+      alignItems,
+      gap
+    });
+  }
+
+  function isGridEligibleBand(band, parentBox) {
+    if (band.length === 1) {
+      const only = band[0];
+      if (only.type === 'Divider') return false;
+      if (only.layout.boundingBox.width >= parentBox.width * 0.65) return false;
+    }
+    return true;
+  }
+
+  function tryBuildGridBlock(runBands, parentBox) {
+    if (runBands.length < 2) return null;
+
+    const bandClusters = runBands.map(b => splitBandIntoHorizontalClusters(b, 24));
+    const multiColRows = bandClusters.filter(cs => cs.length >= 2).length;
+    if (multiColRows < 2) return null;
+
+    const allClusters = bandClusters.flatMap((cs, rowIdx) =>
+      cs.map(c => ({ ...c, rowIdx }))
+    ).sort((a, b) => a.box.x - b.box.x);
+
+    const tracks = [];
+    let cur = [allClusters[0]];
+    let maxRight = allClusters[0].box.x + allClusters[0].box.width;
+
+    for (let i = 1; i < allClusters.length; i++) {
+      const c = allClusters[i];
+      if (c.box.x <= maxRight + 20) {
+        cur.push(c);
+        maxRight = Math.max(maxRight, c.box.x + c.box.width);
+      } else {
+        tracks.push(cur);
+        cur = [c];
+        maxRight = c.box.x + c.box.width;
+      }
+    }
+    tracks.push(cur);
+
+    if (tracks.length < 2 || tracks.length > 4) return null;
+
+    const trackMeta = [];
+    for (const tr of tracks) {
+      const uniqueRows = new Set(tr.map(c => c.rowIdx));
+      if (uniqueRows.size < 2) return null;
+      const xs = tr.map(c => c.box.x);
+      if (Math.max(...xs) - Math.min(...xs) > 34) return null;
+      const tBox = unionBox(tr.map(c => c.box));
+      trackMeta.push({ minX: tBox.x, maxX: tBox.x + tBox.width, startX: Math.min(...xs) });
+    }
+
+    const colCount = tracks.length;
+    const rawRows = runBands.map((_, rowIdx) => {
+      const rowCells = Array.from({ length: colCount }, () => []);
+      for (const c of bandClusters[rowIdx]) {
+        const colIdx = trackMeta.findIndex(t => c.box.x >= t.minX - 4 && c.box.x + c.box.width <= t.maxX + 4);
+        if (colIdx === -1) return null;
+        rowCells[colIdx].push(...c.nodes);
+      }
+      return { cells: rowCells, box: unionBox(runBands[rowIdx].map(n => n.layout.boundingBox)) };
+    });
+
+    if (rawRows.some(r => r === null)) return null;
+
+    const semanticRows = [];
+    for (let r = 0; r < rawRows.length; r++) {
+      const curr = rawRows[r];
+      const next = rawRows[r + 1];
+
+      let canMergeMetricRow = false;
+      if (next) {
+        const vGap = next.box.y - (curr.box.y + curr.box.height);
+        if (vGap >= -2 && vGap <= 16) {
+          let hasAnyMetricPair = false;
+          let allNextColsValid = true;
+          for (let c = 0; c < colCount; c++) {
+            const topNodes = curr.cells[c];
+            const botNodes = next.cells[c];
+            if (botNodes.length > 0) {
+              const topHasIconAndText = topNodes.some(n => n.type === 'Vector' || n.type === 'Image') && topNodes.some(n => n.type === 'Text');
+              const botOnlyText = botNodes.every(n => n.type === 'Text');
+              if (topHasIconAndText && botOnlyText) {
+                hasAnyMetricPair = true;
+              } else {
+                allNextColsValid = false;
+                break;
+              }
+            }
+          }
+          canMergeMetricRow = hasAnyMetricPair && allNextColsValid;
+        }
+      }
+
+      if (canMergeMetricRow) {
+        const mergedCells = [];
+        for (let c = 0; c < colCount; c++) {
+          const topNodes = curr.cells[c];
+          const botNodes = next.cells[c];
+          if (topNodes.length > 0 && botNodes.length > 0) {
+            mergedCells.push(buildCompositeMetricCell(topNodes, botNodes));
+          } else if (topNodes.length > 0) {
+            mergedCells.push(topNodes.length === 1 ? topNodes[0] : buildRowFromNodes(topNodes));
+          } else {
+            mergedCells.push(null);
+          }
+        }
+        semanticRows.push({ cells: mergedCells, box: unionBox([curr.box, next.box]) });
+        r++;
+      } else {
+        const rowCells = curr.cells.map(nodes => {
+          if (nodes.length === 0) return null;
+          return nodes.length === 1 ? nodes[0] : buildRowFromNodes(nodes);
+        });
+        semanticRows.push({ cells: rowCells, box: curr.box });
+      }
+    }
+
+    const gridBox = unionBox(runBands.flat().map(n => n.layout.boundingBox));
+    const contentLeft = trackMeta[0].startX;
+    const contentWidth = Math.max(1, (parentBox.x + parentBox.width) - contentLeft - (contentLeft - parentBox.x));
+
+    const colShares = [];
+    for (let c = 0; c < colCount; c++) {
+      const start = trackMeta[c].startX;
+      const end = c < colCount - 1 ? trackMeta[c + 1].startX : contentLeft + contentWidth;
+      colShares.push(Math.max(0.15, (end - start) / contentWidth));
+    }
+
+    const avgShare = 1 / colCount;
+    const isNearEqual = colShares.every(s => Math.abs(s - avgShare) <= 0.1);
+    const templateColumns = isNearEqual
+      ? Array.from({ length: colCount }, () => '1fr')
+      : colShares.map(s => `${Math.max(15, round(s * 100))}fr`);
+
+    const rowGaps = computeGaps(semanticRows.map(r => r.box), 'y', 'height');
+    const avgRowGap = rowGaps.length > 0 ? round(rowGaps.reduce((s, v) => s + v, 0) / rowGaps.length) : 14;
+
+    const colGap = colCount >= 2 ? Math.min(16, Math.max(8, round(trackMeta[1].startX - trackMeta[0].maxX))) : 16;
+
+    const gridChildren = [];
+    for (const row of semanticRows) {
+      for (let c = 0; c < colCount; c++) {
+        const cell = row.cells[c];
+        if (cell) {
+          cell.layout.minWidth = { mode: 'fixed', value: 0 };
+          if (cell.type === 'Box' && !cell.children?.length) {
+            cell.layout.width = { mode: 'fill' };
+          }
+          gridChildren.push(cell);
+        } else {
+          gridChildren.push({
+            id: `spacer_${virtualCounter++}`,
+            type: 'Spacer',
+            layout: { boundingBox: { x: trackMeta[c].startX, y: row.box.y, width: 1, height: 1 }, responsive: { policy: 'fluid' } },
+            meta: { renderMode: 'native' }
+          });
+        }
+      }
+    }
+
+    return {
+      id: `grid_${virtualCounter++}`,
+      type: 'Grid',
+      layout: {
+        boundingBox: gridBox,
+        width: { mode: 'fill' },
+        height: { mode: 'hug' },
+        rowGap: Math.max(0, avgRowGap),
+        columnGap: colGap,
+        responsive: { policy: 'fluid' },
+        grid: {
+          templateColumns,
+          justifyItems: 'stretch'
+        }
+      },
+      meta: { renderMode: 'native' },
+      children: gridChildren
+    };
+  }
+
+  function adaptPillOrButtonSizing(node) {
+    const bb = node.layout.boundingBox;
+    const isCompactContainer = bb.width <= 180 && bb.height <= 56;
+    const onlySimpleContent = node.children && node.children.every(c => c.type === 'Text' || c.type === 'Vector' || c.type === 'Box');
+    const isSwitch = /switch|toggle/i.test(node.name || node.meta?.groupId || '');
+    if (isSwitch) return;
+
+    if (isCompactContainer && onlySimpleContent) {
+      node.layout.width = { mode: 'hug' };
+      node.layout.height = { mode: 'hug' };
+      node.layout.minWidth = { mode: 'fixed', value: bb.width };
+      node.layout.maxWidth = { mode: 'fixed', value: Math.max(bb.width, 180) };
+      node.layout.minHeight = { mode: 'fixed', value: bb.height };
+      node.layout.flexShrink = 0;
+    }
+  }
+
+  /**
+   * Separate floating corner badges / overlapping overlays from flow children
+   * so parent stays Column/Row instead of degrading into a raw Stack.
+   */
+  function separateFloatingOverlays(pBox, children) {
+    if (!children || children.length < 2) return { flow: children, overlays: [] };
+    const flow = [];
+    const overlays = [];
+
+    for (let i = 0; i < children.length; i++) {
+      const cand = children[i];
+      const cb = cand.layout.boundingBox;
+      const isSmall = cb.width <= pBox.width * 0.35 && cb.height <= pBox.height * 0.4;
+      const isNamedBadge = /^(badge|float|tag_corner|corner)/i.test(cand.name || '');
+
+      // Check 2D overlap with any other child, or corner badge offset vertically from same-Y siblings
+      const overlapsOther = children.some((other, idx) =>
+        idx !== i &&
+        boxesOverlap(cb, other.layout.boundingBox, -1) &&
+        (cb.width * cb.height) < (other.layout.boundingBox.width * other.layout.boundingBox.height) * 0.45
+      );
+
+      const nearRightOrTopCorner =
+        (pBox.x + pBox.width) - (cb.x + cb.width) <= 24 &&
+        (cb.y - pBox.y) <= 24;
+      const yConflictsWithDifferentTop = children.some((other, idx) => {
+        if (idx === i) return false;
+        const ob = other.layout.boundingBox;
+        const yOverlap = !(cb.y + cb.height <= ob.y + 1 || ob.y + ob.height <= cb.y + 1);
+        return yOverlap && Math.abs(cb.y - ob.y) >= 8;
+      });
+
+      if (isSmall && (overlapsOther || (isNamedBadge && nearRightOrTopCorner && yConflictsWithDifferentTop))) {
+        overlays.push(cand);
+      } else {
+        flow.push(cand);
+      }
+    }
+
+    if (flow.length === 0) return { flow: children, overlays: [] };
+    return { flow, overlays };
+  }
+
+  function applyFloatingAnchor(overlay, pBox, zIdx) {
+    const ob = overlay.layout.boundingBox;
+    const leftDist = round(ob.x - pBox.x);
+    const rightDist = round((pBox.x + pBox.width) - (ob.x + ob.width));
+    const topDist = round(ob.y - pBox.y);
+    const bottomDist = round((pBox.y + pBox.height) - (ob.y + ob.height));
+
+    const inset = {};
+    if (rightDist < leftDist && rightDist <= 40) inset.right = Math.max(0, rightDist);
+    else inset.left = Math.max(0, leftDist);
+
+    if (bottomDist < topDist && bottomDist <= 40) inset.bottom = Math.max(0, bottomDist);
+    else inset.top = Math.max(0, topDist);
+
+    overlay.layout.position = 'absolute';
+    overlay.layout.inset = inset;
+    overlay.layout.zIndex = zIdx;
+  }
+
+  /** Detect Switch widget pattern */
+  function tryRecognizeSwitch(node) {
+    const labelHint = `${node.name || ''} ${node.meta?.groupId || ''}`;
+    const bb = node.layout.boundingBox;
+    if (
+      /switch|toggle/i.test(labelHint) &&
+      bb.width <= 72 &&
+      bb.height <= 40 &&
+      node.children?.length === 1 &&
+      node.children[0].style?.borderRadius?.topLeft >= 9999
+    ) {
+      node.type = 'Switch';
+      node.layout.width = { mode: 'fixed', value: bb.width };
+      node.layout.height = { mode: 'fixed', value: bb.height };
+      node.layout.flexShrink = 0;
+      node.layout.responsive = { policy: 'fixed' };
+      const thumb = node.children[0];
+      const thumbCenter = thumb.layout.boundingBox.x + thumb.layout.boundingBox.width / 2;
+      const trackCenter = bb.x + bb.width / 2;
+      node.meta.interactive = {
+        kind: 'switch',
+        stateKey: node.name || node.id,
+        defaultChecked: thumbCenter >= trackCenter
+      };
+      return true;
+    }
+    return false;
+  }
+
+  /** Stage 3: Recursive layout tree inference */
+  function inferLayoutTree(node, isRoot = false) {
+    if (!node.children || node.children.length === 0) {
+      delete node.children;
+      return node;
+    }
+
+    node.children = node.children.map(c => inferLayoutTree(c, false));
+    const pBox = node.layout.boundingBox;
+    const pBorderW = node.style?.border?.all?.width || 0;
+
+    // 1. Single-child container (badge / pill / switch / button)
+    if (node.children.length === 1) {
+      const child = node.children[0];
+      node.layout.padding = computePaddingInsets(pBox, node.children, pBorderW);
+      if (tryRecognizeSwitch(node)) {
+        node.layout.alignItems = 'center';
+        node.layout.justifyContent = 'start';
+        return node;
+      }
+      node.type = 'Row';
+      node.layout.alignItems = 'center';
+      node.layout.justifyContent = 'center';
+      if (child.layout.boundingBox.x - pBox.x > 6 && Math.abs((child.layout.boundingBox.x - pBox.x) - ((pBox.x + pBox.width) - (child.layout.boundingBox.x + child.layout.boundingBox.width))) > 6) {
+        node.layout.justifyContent = 'start';
+      }
+      adaptPillOrButtonSizing(node);
+      return node;
+    }
+
+    // Separate floating overlays before projection
+    const { flow, overlays } = separateFloatingOverlays(pBox, node.children);
+    const workChildren = flow;
+
+    if (workChildren.length === 1) {
+      node.type = 'Row';
+      node.layout.padding = computePaddingInsets(pBox, workChildren, pBorderW);
+      node.layout.alignItems = 'center';
+      node.layout.justifyContent = 'start';
+      overlays.forEach((ov, idx) => applyFloatingAnchor(ov, pBox, 10 + idx));
+      if (overlays.length > 0) {
+        node.layout.position = 'relative';
+        node.children = [...workChildren, ...overlays];
+      }
+      return node;
+    }
+
+    // 2. Project along Y axis
+    const byY = [...workChildren].sort((a, b) => a.layout.boundingBox.y - b.layout.boundingBox.y);
+    const yBands = groupByProjection(byY, 'y', 'height');
+
+    if (yBands.length > 1) {
+      node.type = 'Column';
+      node.layout.padding = computePaddingInsets(pBox, workChildren, pBorderW);
+
+      const finalItems = [];
+      let i = 0;
+      while (i < yBands.length) {
+        if (isGridEligibleBand(yBands[i], pBox)) {
+          let j = i;
+          while (j < yBands.length && isGridEligibleBand(yBands[j], pBox)) j++;
+          const runSlice = yBands.slice(i, j);
+          const gridNode = tryBuildGridBlock(runSlice, pBox);
+          if (gridNode) {
+            finalItems.push(gridNode);
+            i = j;
+            continue;
+          }
+        }
+
+        const band = yBands[i];
+        if (band.length === 1) {
+          const single = band[0];
+          if (single.type === 'Divider' || single.type === 'Box' || single.type === 'Column' || single.type === 'Row') {
+            const threshold = single.type === 'Row' ? pBox.width * 0.85 : pBox.width * 0.78;
+            if (single.layout.boundingBox.width >= threshold) {
+              single.layout.width = { mode: 'fill' };
+              if (single.type !== 'Divider' && single.layout.responsive?.policy !== 'proportional') {
+                single.layout.height = { mode: 'hug' };
+                single.layout.minHeight = { mode: 'fixed', value: single.layout.boundingBox.height };
+              }
+            }
+          }
+          finalItems.push(single);
+        } else {
+          const byBandX = [...band].sort((a, b) => a.layout.boundingBox.x - b.layout.boundingBox.x);
+          const xGroups = groupByProjection(byBandX, 'x', 'width');
+          const rowItems = xGroups.map(g => {
+            if (g.length === 1) return g[0];
+            const col = inferLayoutTree(makeVirtualContainer(`col_${virtualCounter++}`, 'Box', g), false);
+            col.layout.flexShrink = 1;
+            col.layout.minWidth = { mode: 'fixed', value: 0 };
+            return col;
+          });
+          finalItems.push(buildRowFromNodes(rowItems, pBox.width));
+        }
+        i++;
+      }
+
+      const workUnion = unionBox(workChildren.map(c => c.layout.boundingBox));
+      const contentLeft = workUnion.x;
+      const contentRight = workUnion.x + workUnion.width;
+      const crossAlign = inferColumnCrossAlign(pBox, finalItems);
+      if (crossAlign === 'start' || crossAlign === 'stretch') {
+        for (const item of finalItems) {
+          const dx = round(item.layout.boundingBox.x - contentLeft);
+          if (dx > 3 && item.layout.width?.mode !== 'fill') {
+            item.layout.margin = { ...(item.layout.margin || { top: 0, right: 0, bottom: 0, left: 0 }), left: dx };
+          }
+          if (item.type === 'Row' && item.layout.justifyContent === 'space-between' && item.children?.length >= 2) {
+            const lastChild = item.children[item.children.length - 1];
+            const itemRight = lastChild.layout.boundingBox.x + lastChild.layout.boundingBox.width;
+            const dr = round(contentRight - itemRight);
+            if (dr > 3 && dr <= 32) {
+              lastChild.layout.margin = { ...(lastChild.layout.margin || { top: 0, right: 0, bottom: 0, left: 0 }), right: dr };
+            }
+          }
+        }
+      }
+
+      node.layout.gap = applyHeterogeneousSpacing(finalItems, 'y');
+      node.layout.alignItems = crossAlign;
+
+      overlays.forEach((ov, idx) => applyFloatingAnchor(ov, pBox, 10 + idx));
+      if (overlays.length > 0) {
+        node.layout.position = 'relative';
+      }
+      node.children = [...finalItems, ...overlays];
+
+      const hasTextDescendant = finalItems.some(it => it.type === 'Text' || (it.children && it.children.some(c => c.type === 'Text')));
+      if (!isRoot && (pBox.width >= 200 || hasTextDescendant) && node.layout.responsive?.policy !== 'proportional') {
+        node.layout.height = { mode: 'hug' };
+        node.layout.minHeight = { mode: 'fixed', value: pBox.height };
+      }
+      return node;
+    }
+
+    // 3. Single Y band -> project along X axis (Row)
+    const byX = [...workChildren].sort((a, b) => a.layout.boundingBox.x - b.layout.boundingBox.x);
+    const xBands = groupByProjection(byX, 'x', 'width');
+
+    if (xBands.length > 1) {
+      const rowNodes = xBands.map(band =>
+        band.length === 1 ? band[0] : inferLayoutTree(makeVirtualContainer(`col_${virtualCounter++}`, 'Box', band), false)
+      );
+      const rowBuilt = buildRowFromNodes(rowNodes, pBox.width);
+      node.type = 'Row';
+      node.layout.padding = computePaddingInsets(pBox, workChildren, pBorderW);
+      node.layout.alignItems = rowBuilt.layout.alignItems;
+      if (rowBuilt.layout.justifyContent) node.layout.justifyContent = rowBuilt.layout.justifyContent;
+      if (rowBuilt.layout.gap !== undefined) node.layout.gap = rowBuilt.layout.gap;
+
+      overlays.forEach((ov, idx) => applyFloatingAnchor(ov, pBox, 10 + idx));
+      if (overlays.length > 0) node.layout.position = 'relative';
+      node.children = [...rowBuilt.children, ...overlays];
+      adaptPillOrButtonSizing(node);
+      return node;
+    }
+
+    // 4. Both X and Y overlap -> Stack
+    node.type = 'Stack';
+    node.layout.position = 'relative';
+    node.children.forEach((child, idx) => {
+      child.layout.position = 'absolute';
+      child.layout.inset = {
+        top: round(child.layout.boundingBox.y - pBox.y),
+        left: round(child.layout.boundingBox.x - pBox.x)
+      };
+      child.layout.zIndex = idx + 1;
+    });
+
+    return node;
+  }
+
+  /** Stage 4: Complexity guard + explicit text overflowPolicy */
+  function postProcessIR(node, parentType = null) {
+    const fillsCount = (node.style && node.style.fills) ? node.style.fills.length : 0;
+    const hasUnparsed = Boolean(node.meta.unparsedEffects && node.meta.unparsedEffects.length > 0);
+    const hasBlend = Boolean(node.style && node.style.mixBlendMode && node.style.mixBlendMode !== 'normal');
+
+    if (hasUnparsed || (fillsCount >= 3 && hasBlend)) {
+      node.meta.renderMode = (node.children && node.children.length > 0) ? 'rasterize_bg' : (node.type !== 'Text' ? 'rasterize_full' : 'native');
+    }
+
+    if (node.type === 'Text' && node.text?.style) {
+      const isRowChild = parentType === 'Row';
+      const isShortTitle = (node.text.content || '').length <= 16 && !node.text.content.includes('\n');
+      if (isRowChild && isShortTitle) {
+        node.text.overflowPolicy = node.text.overflowPolicy || { mode: 'ellipsis', maxLines: 1 };
+        node.text.style.maxLines = node.text.style.maxLines || 1;
+        node.text.style.textOverflow = node.text.style.textOverflow || 'ellipsis';
+      } else {
+        node.text.overflowPolicy = node.text.overflowPolicy || { mode: 'wrap', maxLines: 0 };
+        node.text.style.whiteSpace = node.text.style.whiteSpace || 'normal';
+        node.text.style.wordBreak = node.text.style.wordBreak || 'break-word';
+      }
+    }
+
+    if (node.children) {
+      node.children.forEach(c => postProcessIR(c, node.type));
+    }
+  }
+
+  /** Extract deduplicated Design Tokens from finalized IR2 tree */
+  function extractDesignTokens(root) {
+    const colorMap = new Map();
+    const typoMap = new Map();
+    const radiiSet = new Set();
+    const shadowMap = new Map();
+
+    function addColor(val) {
+      if (!val) return;
+      colorMap.set(val, (colorMap.get(val) || 0) + 1);
+    }
+
+    function walk(node) {
+      if (node.style) {
+        for (const f of node.style.fills || []) {
+          if (f.type === 'solid') addColor(f.color?.value);
+          if (f.stops) f.stops.forEach(s => addColor(s.color?.value));
+        }
+        if (node.style.border?.all?.paint?.type === 'solid') {
+          addColor(node.style.border.all.paint.color?.value);
+        }
+        if (node.style.borderRadius) {
+          const r = node.style.borderRadius.topLeft;
+          if (r > 0 && r < 9999) radiiSet.add(r);
+        }
+        for (const sh of node.style.shadows || []) {
+          const key = `${sh.type}:${sh.x}:${sh.y}:${sh.blur}:${sh.color?.value}`;
+          if (!shadowMap.has(key)) shadowMap.set(key, sh);
+        }
+      }
+      if (node.type === 'Text' && node.text?.style) {
+        const ts = node.text.style;
+        if (ts.fill?.type === 'solid') addColor(ts.fill.color?.value);
+        const tk = `${ts.fontSize || 14}:${ts.fontWeight || 400}:${ts.lineHeight?.value || 'auto'}`;
+        if (!typoMap.has(tk)) {
+          typoMap.set(tk, {
+            id: `text_${typoMap.size + 1}`,
+            fontSize: ts.fontSize || 14,
+            fontWeight: ts.fontWeight || 400,
+            ...(ts.lineHeight ? { lineHeight: ts.lineHeight } : {})
+          });
+        }
+      }
+      if (node.children) node.children.forEach(walk);
+    }
+
+    walk(root);
+
+    let colorIdx = 1;
+    const colors = Array.from(colorMap.entries()).map(([value, usageCount]) => ({
+      id: `color_${colorIdx++}`,
+      value,
+      usageCount
+    }));
+
+    const radii = Array.from(radiiSet).sort((a, b) => a - b).map((value, idx) => ({
+      id: `radius_${idx + 1}`,
+      value
+    }));
+
+    const shadows = Array.from(shadowMap.values()).map((value, idx) => ({
+      id: `shadow_${idx + 1}`,
+      ...value
+    }));
+
+    return {
+      colors,
+      typography: Array.from(typoMap.values()),
+      radii,
+      shadows
+    };
+  }
+
+  /** Detect interactive states (Switch, Collapsible) & transitions */
+  function extractInteractiveStatesAndTransitions(root) {
+    const states = [];
+    const transitions = [];
+
+    function walk(node, parent) {
+      if (node.type === 'Switch' && node.meta?.interactive) {
+        const stateId = `${node.id}_toggled`;
+        const thumb = node.children?.[0];
+        const trackW = node.layout.boundingBox.width || 44;
+        const thumbW = thumb?.layout?.boundingBox?.width || 18;
+        const shiftX = Math.max(12, round(trackW - thumbW - 6));
+        const patches = [
+          {
+            targetId: node.id,
+            style: { fills: [{ type: 'solid', color: { value: '#374151' } }] }
+          }
+        ];
+        if (thumb) {
+          patches.push({
+            targetId: thumb.id,
+            style: { transform: { translate: { x: node.meta.interactive.defaultChecked ? -shiftX : shiftX, y: 0 } } }
+          });
+        }
+        states.push({
+          id: stateId,
+          kind: 'switch',
+          name: `切换开关 (${node.name || node.id})`,
+          triggerNodeId: node.id,
+          stateKey: node.meta.interactive.stateKey || node.id,
+          defaultActive: false,
+          patches
+        });
+        transitions.push({
+          stateId,
+          trigger: 'click',
+          property: 'backgroundColor,transform',
+          durationMs: 200,
+          easing: 'ease-in-out'
+        });
+      }
+
+      // Collapsible detection: a Row/Box trigger with chevron/trigger name followed by a section/details Box
+      if (parent && Array.isArray(parent.children)) {
+        const idx = parent.children.indexOf(node);
+        const nextSib = idx >= 0 && idx + 1 < parent.children.length ? parent.children[idx + 1] : null;
+        const isTrigger = /trigger|collapse|expand|accordion/i.test(node.name || node.meta?.groupId || '') ||
+          (node.children && node.children.some(c => /chevron|arrow|trigger/i.test(c.name || c.meta?.groupId || '')));
+        const isBody = nextSib && (nextSib.type === 'Box' || nextSib.type === 'Column') &&
+          (/detail|section|body|content|collapse/i.test(nextSib.name || '') || (nextSib.children && nextSib.children.length >= 2));
+
+        if (isTrigger && isBody && !states.some(s => s.triggerNodeId === node.id)) {
+          const chevron = node.children?.find(c => /chevron|arrow/i.test(c.name || c.meta?.groupId || ''));
+          const stateId = `${nextSib.id}_collapsed`;
+          node.meta.interactive = { kind: 'collapsible_trigger', targetId: nextSib.id, stateKey: stateId };
+          const patches = [
+            { targetId: nextSib.id, visible: false }
+          ];
+          if (chevron) {
+            patches.push({ targetId: chevron.id, style: { transform: { rotate: { z: -90 } } } });
+          }
+          states.push({
+            id: stateId,
+            kind: 'collapsible',
+            name: `折叠/展开 (${nextSib.name || nextSib.id})`,
+            triggerNodeId: node.id,
+            targetNodeId: nextSib.id,
+            stateKey: stateId,
+            defaultActive: false,
+            patches
+          });
+          transitions.push({
+            stateId,
+            trigger: 'click',
+            property: 'height,opacity,transform',
+            durationMs: 220,
+            easing: 'ease-in-out'
+          });
+        }
+      }
+
+      if (node.children) node.children.forEach(c => walk(c, node));
+    }
+
+    walk(root, null);
+    return { states, transitions };
+  }
+
+  /** Build complete IR2 v2.2 document */
+  function buildIR2Document(l1Scene, metaOverrides = {}) {
+    virtualCounter = 1;
+    const flatIRNodes = l1Scene.flatNodes.map(toInitialIRNode);
+    const nested = buildContainmentTree(l1Scene.viewport, flatIRNodes);
+    const root = inferLayoutTree(nested, true);
+    postProcessIR(root, null);
+
+    const tokens = extractDesignTokens(root);
+    const { states, transitions } = extractInteractiveStatesAndTransitions(root);
+
+    // Unlock minHeight on ancestors of collapsible targets so collapsing actually shrinks height
+    const collapsibleTargets = new Set(states.filter(s => s.kind === 'collapsible' && s.targetNodeId).map(s => s.targetNodeId));
+    if (collapsibleTargets.size > 0) {
+      function unlockMinHeightIfContainsCollapsible(node) {
+        if (!node.children || node.children.length === 0) return false;
+        let hasTarget = false;
+        for (const ch of node.children) {
+          if (collapsibleTargets.has(ch.id) || unlockMinHeightIfContainsCollapsible(ch)) {
+            hasTarget = true;
+          }
+        }
+        if (hasTarget && node.layout) {
+          delete node.layout.minHeight;
+        }
+        return hasTarget;
+      }
+      unlockMinHeightIfContainsCollapsible(root);
+    }
+
+    return {
+      schemaVersion: '2.2.0',
+      meta: {
+        sourcePlatform: metaOverrides.sourcePlatform || 'svg',
+        exportedAt: new Date().toISOString(),
+        viewport: {
+          width: l1Scene.viewport.width,
+          height: l1Scene.viewport.height,
+          devicePixelRatio: 2
+        },
+        baseUnit: 'px'
+      },
+      tokens,
+      assets: l1Scene.assets,
+      root,
+      states,
+      transitions
+    };
+  }
+
+  return {
+    buildIR2Document,
+    extractDesignTokens,
+    extractInteractiveStatesAndTransitions
+  };
+});
