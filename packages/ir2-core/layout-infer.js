@@ -442,7 +442,7 @@
       const sortedGaps = [...gaps].sort((a, b) => b - a);
       const maxGap = sortedGaps[0];
       const secondMaxGap = sortedGaps[1] ?? 0;
-      if (maxGap >= parentWidth * 0.28 && maxGap >= Math.max(24, secondMaxGap * 3)) {
+      if ((maxGap >= Math.max(48, parentWidth * 0.14) && maxGap >= Math.max(24, secondMaxGap * 1.4)) || maxGap >= 160) {
         const splitIdx = gaps.indexOf(maxGap);
         const leftPart = sorted.slice(0, splitIdx + 1);
         const rightPart = sorted.slice(splitIdx + 1);
@@ -1326,8 +1326,10 @@
       return node;
     }
 
-    // 4. Both X and Y overlap -> Stack
+    // 4. Both X and Y overlap -> Stack (explicit fixed bounds so absolute children never collapse Stack to 0x0)
     node.type = 'Stack';
+    node.layout.width = { mode: 'fixed', value: pBox.width };
+    node.layout.height = { mode: 'fixed', value: pBox.height };
     node.layout.position = 'relative';
     node.children.sort((a, b) => (a._paintOrder || 0) - (b._paintOrder || 0));
     node.children.forEach((child, idx) => {
@@ -1360,7 +1362,7 @@
         // Keep exact glyph bounds until hydrated
       } else {
         const isRowChild = parentType === 'Row';
-        const isShortTitle = (node.text.content || '').length <= 16 && !node.text.content.includes('\n');
+        const isShortTitle = (node.text.content || '').length <= 24 && !node.text.content.includes('\n');
         if (isRowChild && isShortTitle) {
           node.text.overflowPolicy = node.text.overflowPolicy || { mode: 'ellipsis', maxLines: 1 };
           node.text.style.maxLines = node.text.style.maxLines || 1;

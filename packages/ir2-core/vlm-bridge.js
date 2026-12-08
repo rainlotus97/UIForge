@@ -179,9 +179,14 @@
             const fsNow = node.text.style.fontSize || 14;
             const isSingleLineGlyph = !newText.includes('\n') && (origH <= 0 || origH <= fsNow * 1.85);
             if (!node.text.overflowPolicy && isSingleLineGlyph && newText.length <= 24) {
-              node.text.overflowPolicy = { mode: 'ellipsis', maxLines: 1 };
-              node.text.style.maxLines = 1;
-              node.text.style.textOverflow = 'ellipsis';
+              if (node.layout?.position === 'absolute') {
+                node.text.overflowPolicy = { mode: 'nowrap', maxLines: 1 };
+                node.text.style.whiteSpace = 'nowrap';
+              } else {
+                node.text.overflowPolicy = { mode: 'ellipsis', maxLines: 1 };
+                node.text.style.maxLines = 1;
+                node.text.style.textOverflow = 'ellipsis';
+              }
             }
             node.layout.width = { mode: 'hug' };
             node.layout.height = { mode: 'hug' };

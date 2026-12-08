@@ -821,3 +821,39 @@ test('applyVlmPatch prevents single-line OCR text wrapping, preserves regular fo
   );
   assert.equal(regFit.fontWeight, 400);
 });
+
+test('HtmlEmitter strips baked translate transform, Stack keeps fixed bounds, and Row Text uses valid nowrap without ellipsis', () => {
+  const Validator = require('../packages/ir2-core/validator');
+  const HtmlEmitter = require('../packages/emitters/html-emitter');
+  const scene = {
+    viewport: { x: 0, y: 0, width: 400, height: 120 },
+    assets: {},
+    flatNodes: [
+      { id: 'card', type: 'Box', boundingBox: { x: 0, y: 0, width: 400, height: 120 }, style: { fills: [{ type: 'solid', color: { value: '#FFFFFF' } }] } },
+      // Translated Row in SVG (boundingBox already at y=64, transform should not double-translate in CSS)
+      {
+        id: 'sub_bar',
+        type: 'Box',
+        boundingBox: { x: 0, y: 64, width: 400, height: 40 },
+        style: { fills: [{ type: 'solid', color: { value: '#F8FAFC' } }], transform: { translate: { x: 5, y: 64 } } }
+      },
+      { id: 't_nav', type: 'Text', boundingBox: { x: 16, y: 74, width: 63, height: 20 }, text: { content: '管理员', style: { fontSize: 20, fill: { type: 'solid', color: { value: '#111827' } } } } },
+      // Layered overlapping pair -> Stack must retain fixed 30x15 instead of hug 0x0
+      { id: 'st_a', type: 'Text', boundingBox: { x: 120, y: 74, width: 30, height: 15 }, text: { content: '序号', style: { fontSize: 15, fill: { type: 'solid', color: { value: '#111827' } } } } },
+      { id: 'st_b', type: 'Text', boundingBox: { x: 120, y: 74, width: 30, height: 15 }, text: { content: '序号', style: { fontSize: 15, fill: { type: 'solid', color: { value: '#111827' } } } } }
+    ]
+  };
+  const doc = LayoutInfer.buildIR2Document(scene);
+  const val = Validator.validateIR2(doc);
+  assert.equal(val.valid, true);
+
+  const findType = (n, tp) => n.type === tp ? n : (n.children || []).map(c => findType(c, tp)).find(Boolean);
+  const stackNode = findType(doc.root, 'Stack');
+  assert.ok(stackNode);
+  assert.equal(stackNode.layout.width.mode, 'fixed');
+  assert.equal(stackNode.layout.width.value, 30);
+
+  const html = HtmlEmitter.emitHtmlDocument(doc);
+  assert.doesNotMatch(html, /translate\(5px,\s*64px\)/);
+  assert.match(html, /white-space:nowrap[^>]*>管理员</);
+});

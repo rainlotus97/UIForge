@@ -78,7 +78,7 @@
   function transformToCss(tr) {
     if (!tr) return '';
     const parts = [];
-    if (tr.translate) parts.push(`translate(${tr.translate.x || 0}px, ${tr.translate.y || 0}px)`);
+    // translateX/Y is already baked into layout.boundingBox via getBoundingClientRect()
     if (tr.scale) parts.push(`scale(${tr.scale.x ?? 1}, ${tr.scale.y ?? 1})`);
     if (tr.rotate) parts.push(`rotate(${tr.rotate.z || 0}deg)`);
     if (tr.skew) {
@@ -86,7 +86,11 @@
       if (tr.skew.y) parts.push(`skewY(${tr.skew.y}deg)`);
     }
     if (Array.isArray(tr.matrix) && tr.matrix.length === 6) {
-      parts.push(`matrix(${tr.matrix.join(', ')})`);
+      const [a, b, c, d] = tr.matrix;
+      const isIdentity = Math.abs(a - 1) < 1e-4 && Math.abs(b) < 1e-4 && Math.abs(c) < 1e-4 && Math.abs(d - 1) < 1e-4;
+      if (!isIdentity) {
+        parts.push(`matrix(${a}, ${b}, ${c}, ${d}, 0, 0)`);
+      }
     }
     return parts.join(' ');
   }
@@ -404,7 +408,9 @@
     const mode = overflowPolicy?.mode || (ts.maxLines === 1 && ts.textOverflow === 'ellipsis' ? 'ellipsis' : 'wrap');
     const maxLines = overflowPolicy?.maxLines ?? ts.maxLines ?? 0;
 
-    if (mode === 'ellipsis' && maxLines === 1) {
+    if (mode === 'nowrap') {
+      css.whiteSpace = 'nowrap';
+    } else if (mode === 'ellipsis' && maxLines === 1) {
       css.whiteSpace = 'nowrap';
       css.overflow = 'hidden';
       css.textOverflow = 'ellipsis';

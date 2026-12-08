@@ -17,7 +17,7 @@
 
   const VALID_RENDER_MODES = new Set(['native', 'rasterize_bg', 'rasterize_full', 'svg_inline']);
   const VALID_RESPONSIVE_POLICIES = new Set(['fixed', 'fluid', 'proportional']);
-  const VALID_OVERFLOW_MODES = new Set(['ellipsis', 'wrap', 'shrink']);
+  const VALID_OVERFLOW_MODES = new Set(['ellipsis', 'wrap', 'shrink', 'nowrap']);
 
   function validateIR2(doc) {
     const errors = [];
