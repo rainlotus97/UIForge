@@ -333,9 +333,12 @@
     }
 
     if (tag === 'path') {
-      const d = el.getAttribute('d') || '';
+      const d = (el.getAttribute('d') || '').trim();
+      const subpaths = d.split(/(?=[Mm])/).filter(s => s.trim().length > 0);
+      if (subpaths.length !== 1) return undefined;
       const bx = box ? box.x : 0;
       const by = box ? box.y : 0;
+      const maxR = box && box.width > 0 && box.height > 0 ? Math.min(box.width, box.height) * 0.5 + 1 : 120;
       // Match M x (y+r) C ... or M (x+r) y [LH] ...
       const mStart = d.match(/^M\s*([-\d.]+)[\s,]+([-\d.]+)\s*([CLH])/i);
       if (mStart) {
@@ -348,7 +351,7 @@
         } else if ((cmd === 'L' || cmd === 'H') && Math.abs(sy - by) <= 6) {
           val = sx - bx;
         }
-        if (val > 0 && val <= 120) {
+        if (val > 0 && val <= Math.min(120, maxR)) {
           const r = round(val);
           return { topLeft: r, topRight: r, bottomRight: r, bottomLeft: r };
         }

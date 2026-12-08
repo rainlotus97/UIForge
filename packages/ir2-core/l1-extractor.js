@@ -141,6 +141,161 @@
     };
   }
 
+  function extractSubpathEndpoints(sub) {
+    if (!sub || !sub.startsWith('M')) return null;
+    if (/[mlhvcsqta]/.test(sub)) return { relative: true, pts: [] };
+    const tokens = sub.match(/[MLHVCSQTAZ]|[-+]?(?:\d*\.\d+|\d+\.?)(?:[eE][-+]?\d+)?/g);
+    if (!tokens || tokens.length < 4) return null;
+    const pts = [];
+    let cx = 0, cy = 0;
+    let i = 0;
+    let cmd = '';
+    while (i < tokens.length) {
+      if (/^[MLHVCSQTAZ]$/.test(tokens[i])) {
+        cmd = tokens[i++];
+        if (cmd === 'Z') continue;
+      }
+      if (cmd === 'H' && i < tokens.length) {
+        cx = parseFloat(tokens[i++]);
+        if (Number.isFinite(cx)) pts.push({ x: cx, y: cy });
+      } else if (cmd === 'V' && i < tokens.length) {
+        cy = parseFloat(tokens[i++]);
+        if (Number.isFinite(cy)) pts.push({ x: cx, y: cy });
+      } else if (cmd === 'C' && i + 5 < tokens.length) {
+        i += 4;
+        cx = parseFloat(tokens[i++]);
+        cy = parseFloat(tokens[i++]);
+        if (Number.isFinite(cx) && Number.isFinite(cy)) pts.push({ x: cx, y: cy });
+      } else if ((cmd === 'Q' || cmd === 'S') && i + 3 < tokens.length) {
+        i += 2;
+        cx = parseFloat(tokens[i++]);
+        cy = parseFloat(tokens[i++]);
+        if (Number.isFinite(cx) && Number.isFinite(cy)) pts.push({ x: cx, y: cy });
+      } else if (cmd === 'A' && i + 6 < tokens.length) {
+        i += 5;
+        cx = parseFloat(tokens[i++]);
+        cy = parseFloat(tokens[i++]);
+        if (Number.isFinite(cx) && Number.isFinite(cy)) pts.push({ x: cx, y: cy });
+      } else if (i + 1 < tokens.length) {
+        cx = parseFloat(tokens[i++]);
+        cy = parseFloat(tokens[i++]);
+        if (Number.isFinite(cx) && Number.isFinite(cy)) pts.push({ x: cx, y: cy });
+        if (cmd === 'M') cmd = 'L';
+      } else {
+        break;
+      }
+    }
+    return { relative: false, pts };
+  }
+
+  /** Determine if SVG <path> represents a single closed solid rectangle/chamfered frame vs stroke/bracket/hollow decoration */
+  function isRectLikePath(d, box) {
+    if (!d || !box || box.width <= 0 || box.height <= 0) return false;
+    const subpaths = String(d).trim().split(/(?=[Mm])/).map(s => s.trim()).filter(Boolean);
+    if (subpaths.length !== 1) return false;
+    if (!subpaths[0].startsWith('M')) {
+      return subpaths.length === 1;
+    }
+    const parsed = extractSubpathEndpoints(subpaths[0]);
+    if (!parsed) return false;
+    if (parsed.relative) return true;
+    const pts = parsed.pts;
+    if (pts.length < 4) return false;
+
+    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    let sum = 0;
+    for (let i = 0; i < pts.length; i++) {
+      const a = pts[i];
+      const b = pts[(i + 1) % pts.length];
+      if (a.x < minX) minX = a.x;
+      if (a.y < minY) minY = a.y;
+      if (a.x > maxX) maxX = a.x;
+      if (a.y > maxY) maxY = a.y;
+      sum += (a.x * b.y - b.x * a.y);
+    }
+    const polyW = maxX - minX;
+    const polyH = maxY - minY;
+    if (polyW <= 0 || polyH <= 0) return false;
+    const shoelaceArea = 0.5 * Math.abs(sum);
+    return (shoelaceArea / (polyW * polyH)) >= 0.70;
+  }
+
+  function resolveClipPathBox(rootSvg, clipAttr, viewport) {
+    if (!clipAttr || !rootSvg) return null;
+    const clipEl = queryDefByUrl(rootSvg, clipAttr);
+    if (!clipEl) return null;
+
+    let vx = 0, vy = 0, sx = 1, sy = 1;
+    const vbRaw = rootSvg.getAttribute && rootSvg.getAttribute('viewBox');
+    if (vbRaw && viewport && viewport.width > 0 && viewport.height > 0) {
+      const nums = vbRaw.trim().split(/[\s,]+/).map(Number);
+      if (nums.length === 4 && nums[2] > 0 && nums[3] > 0) {
+        vx = nums[0];
+        vy = nums[1];
+        sx = viewport.width / nums[2];
+        sy = viewport.height / nums[3];
+      }
+    }
+
+    const boxes = [];
+    for (const ch of Array.from(clipEl.children || [])) {
+      const ct = ch.tagName ? ch.tagName.toLowerCase() : '';
+      if (ct === 'rect') {
+        const w = parseFloat(ch.getAttribute('width') || '0');
+        const h = parseFloat(ch.getAttribute('height') || '0');
+        if (w > 0 && h > 0) {
+          const x = parseFloat(ch.getAttribute('x') || '0');
+          const y = parseFloat(ch.getAttribute('y') || '0');
+          boxes.push({
+            x: round((x - vx) * sx),
+            y: round((y - vy) * sy),
+            width: round(w * sx),
+            height: round(h * sy)
+          });
+        }
+      } else if (ct === 'path') {
+        const pd = (ch.getAttribute('d') || '').trim();
+        const firstSub = pd.split(/(?=[Mm])/).map(s => s.trim()).find(Boolean);
+        const pb = getSubpathBounds(firstSub);
+        if (pb && pb.maxX > pb.minX && pb.maxY > pb.minY) {
+          boxes.push({
+            x: round((pb.minX - vx) * sx),
+            y: round((pb.minY - vy) * sy),
+            width: round((pb.maxX - pb.minX) * sx),
+            height: round((pb.maxY - pb.minY) * sy)
+          });
+        }
+      } else if (ct === 'circle') {
+        const cx = parseFloat(ch.getAttribute('cx') || '0');
+        const cy = parseFloat(ch.getAttribute('cy') || '0');
+        const r = parseFloat(ch.getAttribute('r') || '0');
+        if (r > 0) {
+          boxes.push({
+            x: round((cx - r - vx) * sx),
+            y: round((cy - r - vy) * sy),
+            width: round(2 * r * sx),
+            height: round(2 * r * sy)
+          });
+        }
+      } else if (ct === 'ellipse') {
+        const cx = parseFloat(ch.getAttribute('cx') || '0');
+        const cy = parseFloat(ch.getAttribute('cy') || '0');
+        const rx = parseFloat(ch.getAttribute('rx') || '0');
+        const ry = parseFloat(ch.getAttribute('ry') || '0');
+        if (rx > 0 && ry > 0) {
+          boxes.push({
+            x: round((cx - rx - vx) * sx),
+            y: round((cy - ry - vy) * sy),
+            width: round(2 * rx * sx),
+            height: round(2 * ry * sy)
+          });
+        }
+      }
+    }
+    if (boxes.length === 0) return null;
+    return unionBox(boxes);
+  }
+
   function isOutlinedTextPath(d, box) {
     if (!d || box.height < 7 || box.height > 54) return false;
     const mCount = (d.match(/[Mm]/g) || []).length;
@@ -251,15 +406,36 @@
     return assetId;
   }
 
-  function getComputedStyleSafe(el) {
+  function getComputedStyleSafe(el, fallbackRoot = null) {
     if (typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
       return window.getComputedStyle(el);
     }
-    const view = el.ownerDocument?.defaultView;
+    const view = el.ownerDocument?.defaultView || fallbackRoot?.ownerDocument?.defaultView;
     if (view && typeof view.getComputedStyle === 'function') {
       return view.getComputedStyle(el);
     }
     return {};
+  }
+
+  function getElementOwnOpacity(el, cs) {
+    const attrOp = el.getAttribute && el.getAttribute('opacity');
+    if (attrOp !== null && attrOp !== undefined && attrOp !== '') {
+      const n = parseFloat(attrOp);
+      if (Number.isFinite(n)) return n;
+    }
+    if (cs && cs.opacity !== undefined && cs.opacity !== '') {
+      const n = parseFloat(cs.opacity);
+      if (Number.isFinite(n)) return n;
+    }
+    const styleAttr = el.getAttribute && el.getAttribute('style');
+    if (styleAttr) {
+      const m = String(styleAttr).match(/(?:^|;)\s*opacity\s*:\s*([\d.]+)/i);
+      if (m) {
+        const n = parseFloat(m[1]);
+        if (Number.isFinite(n)) return n;
+      }
+    }
+    return 1;
   }
 
   function extractTextWithTspans(el, cs, rootSvg, assets, inheritedCtx) {
@@ -497,7 +673,7 @@
         return;
       }
 
-      const cs = getComputedStyleSafe(el);
+      const cs = getComputedStyleSafe(el, rootSvg);
       if (cs.display === 'none' || cs.visibility === 'hidden' || parseFloat(cs.opacity) === 0) return;
 
       const box = getBox(el);
@@ -508,20 +684,22 @@
       if (tag === 'g' || tag === 'svg') {
         if (tag === 'g' && !el.getAttribute('clip-path') && el.children.length === 1 && el.children[0].tagName.toLowerCase() === 'path') {
           const p = el.children[0];
-          const pCs = getComputedStyleSafe(p);
+          const pCs = getComputedStyleSafe(p, rootSvg);
           const pBox = getBox(p);
           const pRawBox = getRawBox(p);
           const d = p.getAttribute('d') || '';
           if (isOutlinedTextPath(d, pBox)) {
             const id = `T${textIdx++}`;
-            const pOwnOp = parseFloat(p.getAttribute('opacity') ?? pCs.opacity ?? '1');
-            const pEffOp = (Number.isFinite(pOwnOp) ? pOwnOp : 1) * inheritedCtx.opacity;
+            const gOwnOp = getElementOwnOpacity(el, cs);
+            const gEffOp = inheritedCtx.opacity * gOwnOp;
+            const pOwnOp = getElementOwnOpacity(p, pCs);
+            const pEffOp = pOwnOp * gEffOp;
             let fill = resolveFillPaint(p, pCs, rootSvg, assets, pBox) || { type: 'solid', color: { value: '#FFFFFF' } };
             if (pEffOp < 0.995) {
               fill = applyOpacityToPaint(fill, pEffOp) || fill;
             }
             const estFs = estimateOutlinedFontSize(pBox, d);
-            const glyphXml = serializeSvgFragment(p, rootSvg, inheritedCtx.opacity);
+            const glyphXml = serializeSvgFragment(p, rootSvg, gEffOp);
             const glyphAssetId = registerSvgAsset(assets, glyphXml, pRawBox, rootSvg);
             recordRaw(id, p, pBox, { kind: 'outlined_text' });
             flatItems.push({
@@ -568,8 +746,8 @@
         }
 
         // Compute inherited context for children
-        const ownOp = parseFloat(el.getAttribute('opacity') ?? cs.opacity ?? '1');
-        const nextOpacity = inheritedCtx.opacity * (Number.isFinite(ownOp) ? ownOp : 1);
+        const ownOp = getElementOwnOpacity(el, cs);
+        const nextOpacity = inheritedCtx.opacity * ownOp;
         const ownBlend = (cs.mixBlendMode || el.getAttribute('mix-blend-mode') || 'normal').toLowerCase();
         const nextBlend = ownBlend !== 'normal' ? ownBlend : inheritedCtx.mixBlendMode;
 
@@ -586,8 +764,11 @@
         }
 
         const clipAttr = el.getAttribute('clip-path');
+        let nextClipBox = inheritedCtx.clipBox;
         if (clipAttr && box.width > 0 && box.height > 0) {
-          clipHints.push({ box, layerName, clipAttr });
+          const resolvedClip = resolveClipPathBox(rootSvg, clipAttr, viewport) || box;
+          clipHints.push({ box: resolvedClip, layerName, clipAttr });
+          nextClipBox = resolvedClip;
         }
 
         const nextCtx = {
@@ -595,6 +776,7 @@
           mixBlendMode: nextBlend,
           shadows: nextShadows,
           filters: nextFilters,
+          clipBox: nextClipBox,
           groupId: layerName || inheritedCtx.groupId,
           groupName: layerName || inheritedCtx.groupName
         };
@@ -608,8 +790,8 @@
       if (tag === 'text') {
         const textData = extractTextWithTspans(el, cs, rootSvg, assets, inheritedCtx);
         if (!textData) return;
-        const ownOp = parseFloat(el.getAttribute('opacity') ?? cs.opacity ?? '1');
-        const effOp = (Number.isFinite(ownOp) ? ownOp : 1) * inheritedCtx.opacity;
+        const ownOp = getElementOwnOpacity(el, cs);
+        const effOp = ownOp * inheritedCtx.opacity;
         if (effOp < 0.995) {
           if (textData.style?.fill) {
             textData.style.fill = applyOpacityToPaint(textData.style.fill, effOp) || textData.style.fill;
@@ -712,6 +894,7 @@
       if (tag === 'circle' || tag === 'ellipse') {
         if (hasFill || hasBorder) {
           const id = `circle_${boxIdx++}`;
+          const hasHeavyBlur = Boolean(style?.filters?.some(f => f.type === 'blur' && f.radius >= 10));
           recordRaw(id, el, box, { kind: 'circle_box', groupId: inheritedCtx.groupId });
           flatItems.push({
             id,
@@ -720,6 +903,8 @@
             boundingBox: box,
             aspectRatio: box.height > 0 ? round(box.width / box.height, 3) : 1,
             style,
+            ...(hasHeavyBlur ? { isDecoration: true } : {}),
+            ...(inheritedCtx.clipBox ? { _clipBox: inheritedCtx.clipBox } : {}),
             _rawIds: [id],
             _groupId: inheritedCtx.groupId,
             unparsedEffects
@@ -739,6 +924,7 @@
           type: 'Box',
           boundingBox: box,
           style,
+          ...(inheritedCtx.clipBox ? { _clipBox: inheritedCtx.clipBox } : {}),
           _rawIds: [id],
           _groupId: inheritedCtx.groupId,
           unparsedEffects
@@ -764,9 +950,9 @@
         }
       }
 
-      // 8. Large filled <path> -> Box card
+      // 8. Large filled rect-like <path> -> Box card
       const d = el.getAttribute('d') || '';
-      if (tag === 'path' && box.width > 96 && box.height > 48 && hasFill) {
+      if (tag === 'path' && box.width > 96 && box.height > 48 && hasFill && isRectLikePath(d, box)) {
         const id = `card_${boxIdx++}`;
         recordRaw(id, el, box, { kind: 'path_card', groupId: inheritedCtx.groupId });
         flatItems.push({
@@ -775,6 +961,7 @@
           type: 'Box',
           boundingBox: box,
           style,
+          ...(inheritedCtx.clipBox ? { _clipBox: inheritedCtx.clipBox } : {}),
           _rawIds: [id],
           _groupId: inheritedCtx.groupId,
           unparsedEffects
@@ -816,12 +1003,15 @@
 
       // 10. Remaining vector primitives -> Vector fragment
       const id = `icon_${iconIdx++}`;
+      const isLargeOrBlurredDeco = box.width > 64 || box.height > 64 || Boolean(style?.filters?.some(f => f.type === 'blur' && f.radius >= 2));
       recordRaw(id, el, box, { kind: 'vector_fragment', groupId: inheritedCtx.groupId });
       flatItems.push({
         id,
         name: layerName,
         type: 'Vector',
         boundingBox: box,
+        ...(isLargeOrBlurredDeco ? { isDecoration: true } : {}),
+        ...(inheritedCtx.clipBox ? { _clipBox: inheritedCtx.clipBox } : {}),
         _rawBox: rawBox,
         _xmlParts: [serializeSvgFragment(el, rootSvg, inheritedCtx.opacity)],
         _rawIds: [id],
@@ -912,13 +1102,13 @@
       if (a.type === 'Vector') {
         const group = [a];
         let uBox = { ...a.boundingBox };
-        let changed = true;
+        let changed = !a.isDecoration;
         while (changed) {
           changed = false;
           for (let j = i + 1; j < dedupedItems.length; j++) {
             if (consumed.has(j)) continue;
             const b = dedupedItems[j];
-            if (b.type !== 'Vector') continue;
+            if (b.type !== 'Vector' || b.isDecoration) continue;
             const sameGroup = a._groupId && b._groupId && a._groupId === b._groupId;
             const near = boxesOverlap(uBox, b.boundingBox, 4);
             if (sameGroup || near) {
@@ -941,6 +1131,8 @@
           name: a.name || a._groupId,
           type: 'Vector',
           boundingBox: uBox,
+          ...(a.isDecoration ? { isDecoration: true } : {}),
+          ...(a._clipBox ? { _clipBox: a._clipBox } : {}),
           media: { assetId },
           _rawIds: group.flatMap(g => g._rawIds),
           _groupId: a._groupId,
@@ -958,6 +1150,7 @@
     extractL1Scene,
     isOutlinedTextPath,
     estimateOutlinedFontSize,
-    wrapStandaloneSvg
+    wrapStandaloneSvg,
+    isRectLikePath
   };
 });

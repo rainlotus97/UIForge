@@ -47,9 +47,11 @@
       ...(item.style ? { style: deepClone(item.style) } : {}),
       ...(item.text ? { text: deepClone(item.text) } : {}),
       ...(item.media ? { media: deepClone(item.media) } : {}),
+      ...(item._clipBox ? { _clipBox: item._clipBox } : {}),
       meta: {
         renderMode: item.type === 'Vector' ? 'svg_inline' : 'native',
         ...(item.needsOcr ? { needsOcr: true } : {}),
+        ...(item.isDecoration ? { isDecoration: true } : {}),
         ...(item._groupId ? { groupId: item._groupId } : {}),
         sourceRef: { rawIds: item._rawIds || [item.id] },
         ...(item.unparsedEffects && item.unparsedEffects.length > 0 ? { unparsedEffects: item.unparsedEffects } : {})
@@ -118,12 +120,37 @@
       let bestArea = Infinity;
       const area = node.layout.boundingBox.width * node.layout.boundingBox.height;
 
-      for (const cand of containers) {
-        if (cand === node) continue;
-        const candArea = cand.layout.boundingBox.width * cand.layout.boundingBox.height;
-        if (candArea > area && candArea < bestArea && boxContains(cand.layout.boundingBox, node.layout.boundingBox, 3)) {
-          bestParent = cand;
-          bestArea = candArea;
+      // 1) If node belongs to a <clipPath> group and overflows its clip container (e.g. blurred ambient glow),
+      //    bind directly to the Box whose boundingBox matches _clipBox.
+      let pinnedClipHost = false;
+      if (node._clipBox && node.meta?.isDecoration) {
+        const clipHost = containers.find(
+          cand => cand !== node && cand !== root && boxesMatch(cand.layout.boundingBox, node._clipBox, 6)
+        );
+        if (clipHost && !boxContains(clipHost.layout.boundingBox, node.layout.boundingBox, 3)) {
+          bestParent = clipHost;
+          pinnedClipHost = true;
+        }
+      }
+
+      if (!pinnedClipHost) {
+        for (const cand of containers) {
+          if (cand === node) continue;
+          const candArea = cand.layout.boundingBox.width * cand.layout.boundingBox.height;
+          if (candArea > area && candArea < bestArea && boxContains(cand.layout.boundingBox, node.layout.boundingBox, 3)) {
+            bestParent = cand;
+            bestArea = candArea;
+          } else if (
+            node.meta?.isDecoration &&
+            node.type !== 'Box' &&
+            cand !== root &&
+            candArea >= area * 0.92 &&
+            candArea < bestArea &&
+            (boxesMatch(cand.layout.boundingBox, node.layout.boundingBox, 10) || boxContains(cand.layout.boundingBox, node.layout.boundingBox, 10))
+          ) {
+            bestParent = cand;
+            bestArea = candArea;
+          }
         }
       }
       bestParent.children = bestParent.children || [];
@@ -712,13 +739,18 @@
 
     for (let i = 0; i < children.length; i++) {
       const cand = children[i];
+      if (cand.meta?.isDecoration) {
+        overlays.push(cand);
+        continue;
+      }
       const cb = cand.layout.boundingBox;
       const isSmall = cb.width <= pBox.width * 0.35 && cb.height <= pBox.height * 0.4;
       const isNamedBadge = /^(badge|float|tag_corner|corner)/i.test(cand.name || '');
 
-      // Check 2D overlap with any other child, or corner badge offset vertically from same-Y siblings
+      // Check 2D overlap with any non-decoration sibling, or corner badge offset vertically from same-Y siblings
       const overlapsOther = children.some((other, idx) =>
         idx !== i &&
+        !other.meta?.isDecoration &&
         boxesOverlap(cb, other.layout.boundingBox, -1) &&
         (cb.width * cb.height) < (other.layout.boundingBox.width * other.layout.boundingBox.height) * 0.45
       );
@@ -727,7 +759,7 @@
         (pBox.x + pBox.width) - (cb.x + cb.width) <= 24 &&
         (cb.y - pBox.y) <= 24;
       const yConflictsWithDifferentTop = children.some((other, idx) => {
-        if (idx === i) return false;
+        if (idx === i || other.meta?.isDecoration) return false;
         const ob = other.layout.boundingBox;
         const yOverlap = !(cb.y + cb.height <= ob.y + 1 || ob.y + ob.height <= cb.y + 1);
         return yOverlap && Math.abs(cb.y - ob.y) >= 8;
@@ -746,6 +778,15 @@
 
   function applyFloatingAnchor(overlay, pBox, zIdx) {
     const ob = overlay.layout.boundingBox;
+    if (overlay.meta?.isDecoration) {
+      overlay.layout.position = 'absolute';
+      overlay.layout.inset = {
+        top: round(ob.y - pBox.y),
+        left: round(ob.x - pBox.x)
+      };
+      overlay.layout.zIndex = overlay.type === 'Box' ? 0 : 1;
+      return;
+    }
     const leftDist = round(ob.x - pBox.x);
     const rightDist = round((pBox.x + pBox.width) - (ob.x + ob.width));
     const topDist = round(ob.y - pBox.y);
@@ -1083,6 +1124,7 @@
 
   /** Stage 4: Complexity guard + explicit text overflowPolicy */
   function postProcessIR(node, parentType = null) {
+    delete node._clipBox;
     const fillsCount = (node.style && node.style.fills) ? node.style.fills.length : 0;
     const hasUnparsed = Boolean(node.meta.unparsedEffects && node.meta.unparsedEffects.length > 0);
     const hasBlend = Boolean(node.style && node.style.mixBlendMode && node.style.mixBlendMode !== 'normal');

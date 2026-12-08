@@ -446,3 +446,109 @@ test('L1Extractor.getBBoxTransformed converts viewBox user units into CSS pixels
   assert.ok(card);
   assert.deepEqual(card.boundingBox, { x: 0, y: 0, width: 400, height: 50 });
 });
+
+test('L1Extractor.isRectLikePath classifies solid chamfered frames vs multi-subpath brackets and hollow U-shapes', () => {
+  const chamferedSolid = 'M355.8 189 L361.5 196.6 L361.5 285.3 L355.8 294 L119.2 294 L113.5 286.3 L113.5 196 L119.2 189 Z';
+  assert.equal(L1Extractor.isRectLikePath(chamferedSolid, { x: 113.5, y: 189, width: 248, height: 105 }), true);
+
+  const bracketOutline = 'M113.5 222.4 L113.5 196.7 L119.4 189 L355.6 189 L361.5 196.7 L361.5 222.4 L360.6 222.4 L360.6 196.9 L355.1 190 L119.6 190 L114.3 196.9 L114.3 222.4 Z M361.5 260.6 L361.5 286.3 L355.6 294 L119.4 294 L113.5 286.3 L113.5 260.6 L114.3 260.6 L114.3 286.1 L119.9 293 L355.1 293 L360.6 286.1 L360.6 260.6 Z';
+  assert.equal(L1Extractor.isRectLikePath(bracketOutline, { x: 113.5, y: 189, width: 248, height: 105 }), false);
+
+  const hollowU = 'M364.5 263 L364.5 293 L358.5 302 L119.5 302 L113.5 293 L113.5 263 L114.4 263 L114.4 292.8 L119.7 300.8 L358.3 300.8 L363.6 292.8 L363.6 263 Z';
+  assert.equal(L1Extractor.isRectLikePath(hollowU, { x: 113.5, y: 263, width: 251, height: 39 }), false);
+});
+
+test('L1Extractor preserves <g style="opacity:0.7"> on single-outlined-text groups', () => {
+  const dText = 'M114 324 L120 324 L120 334 Z M133 324 Q138 324 138 330 Z M150 324 L156 324 L156 334 Z';
+  const innerPath = makeMockEl('path', { d: dText, fill: '#FFFFFF' }, [], { left: 114, top: 322, width: 80, height: 18 });
+  const opGroup = makeMockEl('g', { style: 'opacity:0.7;' }, [innerPath], { left: 114, top: 322, width: 80, height: 18 });
+
+  const rootSvg = {
+    tagName: 'svg',
+    children: [opGroup],
+    ownerDocument: {
+      defaultView: {
+        getComputedStyle: (el) => ({
+          display: 'block',
+          visibility: 'visible',
+          opacity: el === opGroup ? '0.7' : '1',
+          fill: el.getAttribute('fill') || 'none'
+        }),
+        XMLSerializer: class {
+          serializeToString(node) {
+            const op = node.getAttribute('opacity');
+            return op ? `<path opacity="${op}"/>` : '<path/>';
+          }
+        }
+      }
+    },
+    getAttribute(k) { return k === 'width' ? '400' : k === 'height' ? '400' : null; },
+    getBoundingClientRect() { return { left: 0, top: 0, width: 400, height: 400 }; },
+    querySelectorAll() { return []; },
+    querySelector() { return null; }
+  };
+
+  const scene = L1Extractor.extractL1Scene(rootSvg);
+  const txt = scene.flatNodes.find(n => n.type === 'Text');
+  assert.ok(txt);
+  assert.equal(txt.text.style.fill.color.value, 'rgba(255, 255, 255, 0.7)');
+  assert.match(scene.assets[txt.text.fallbackGlyphAssetId].content, /opacity="0\.7"/);
+});
+
+test('L1Extractor & LayoutInfer attach clipped overflowing ambient glow to host container with clipsContent and signed inset', () => {
+  const clipRect = makeMockEl('rect', { x: '50', y: '50', width: '400', height: '200', rx: '10' });
+  const clipPath = makeMockEl('clipPath', { id: 'card_clip' }, [clipRect]);
+  const blurNode = makeMockEl('feGaussianBlur', { stdDeviation: '50' });
+  const blurFilter = makeMockEl('filter', { id: 'glow_blur' }, [blurNode]);
+
+  const cardRect = makeMockEl('rect', { id: 'host_card', x: '50', y: '50', width: '400', height: '200', rx: '10', fill: '#202536' }, [], { left: 50, top: 50, width: 400, height: 200 });
+  const glowEllipse = makeMockEl('ellipse', { id: 'corner_glow', cx: '50', cy: '50', rx: '75', ry: '75', fill: '#263FEC', filter: 'url(#glow_blur)' }, [], { left: -90, top: -90, width: 280, height: 280 });
+  glowEllipse.getBBox = () => ({ x: -25, y: -25, width: 150, height: 150 });
+  glowEllipse.getScreenCTM = () => ({ a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 });
+  const titleTxt = makeMockEl('text', { x: '70', y: '80', fill: '#FFFFFF', 'font-size': '16' }, [], { left: 70, top: 64, width: 100, height: 20 }, '电量详情');
+  const subTxt = makeMockEl('text', { x: '70', y: '140', fill: '#FFFFFF', 'font-size': '14' }, [], { left: 70, top: 124, width: 100, height: 18 }, 'SOC 84%');
+
+  const clippedGroup = makeMockEl('g', { 'clip-path': 'url(#card_clip)' }, [cardRect, glowEllipse, titleTxt, subTxt], { left: -90, top: -90, width: 540, height: 340 });
+  glowEllipse.parentNode = clippedGroup;
+
+  const rootSvg = {
+    tagName: 'svg',
+    children: [clippedGroup],
+    ownerDocument: {
+      defaultView: {
+        getComputedStyle: (el) => ({
+          display: 'block',
+          visibility: 'visible',
+          opacity: '1',
+          fill: el.getAttribute('fill') || 'none'
+        }),
+        XMLSerializer: class { serializeToString() { return '<path/>'; } }
+      }
+    },
+    getAttribute(k) { return k === 'width' ? '500' : k === 'height' ? '300' : null; },
+    getBoundingClientRect() { return { left: 0, top: 0, width: 500, height: 300 }; },
+    querySelectorAll() { return []; },
+    querySelector(sel) {
+      if (sel.includes('card_clip')) return clipPath;
+      if (sel.includes('glow_blur')) return blurFilter;
+      return null;
+    }
+  };
+
+  const scene = L1Extractor.extractL1Scene(rootSvg);
+  const host = scene.flatNodes.find(n => n.id.startsWith('box_'));
+  const glow = scene.flatNodes.find(n => n.id.startsWith('circle_'));
+  assert.equal(host.clipsContent, true);
+  assert.equal(glow.isDecoration, true);
+  assert.deepEqual(glow.boundingBox, { x: -25, y: -25, width: 150, height: 150 });
+
+  const ir = LayoutInfer.buildIR2Document(scene);
+  const hostIr = ir.root.children.find(c => c.id === host.id);
+  assert.ok(hostIr);
+  assert.equal(hostIr.layout.clipsContent, true);
+  const glowIr = hostIr.children.find(c => c.id === glow.id);
+  assert.ok(glowIr);
+  assert.equal(glowIr.layout.position, 'absolute');
+  assert.deepEqual(glowIr.layout.inset, { top: -75, left: -75 });
+  assert.equal(glowIr.layout.zIndex, 0);
+});

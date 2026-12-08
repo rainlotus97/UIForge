@@ -238,6 +238,9 @@
     if (L.clipsContent) {
       styles.overflow = 'hidden';
     }
+    if (node.meta?.isDecoration) {
+      styles.pointerEvents = 'none';
+    }
 
     // Layout geometry
     if (absoluteMode) {
