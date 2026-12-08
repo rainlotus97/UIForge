@@ -15,6 +15,9 @@
   } = ns.VlmBridge;
   const { renderIR2ToDOM, emitHtmlDocument } = ns.HtmlEmitter;
   const { emitArkUI } = ns.ArkUiEmitter;
+  const { emitSwiftUI } = ns.SwiftUiEmitter;
+  const { emitCompose } = ns.ComposeEmitter;
+  const { emitAgentHandoff } = ns.HandoffEmitter;
   const { measureDomSnapshot, verifyFidelity } = ns.DiffEngine;
 
   const state = {
@@ -52,6 +55,7 @@
     rngScale: document.getElementById('rngScale'),
     lblScale: document.getElementById('lblScale'),
     selScaleMode: document.getElementById('selScaleMode'),
+    selTextPolicy: document.getElementById('selTextPolicy'),
     stateBar: document.getElementById('stateBar'),
     chkCompactAssets: document.getElementById('chkCompactAssets'),
     compactAssetsWrap: document.getElementById('compactAssetsWrap'),
@@ -192,6 +196,22 @@
         scaleMode: els.selScaleMode?.value || 'fluid'
       });
     }
+    if (state.activeJsonTab === 'swiftui') {
+      return emitSwiftUI(doc, {
+        scaleMode: els.selScaleMode?.value || 'fluid'
+      });
+    }
+    if (state.activeJsonTab === 'compose') {
+      return emitCompose(doc, {
+        scaleMode: els.selScaleMode?.value || 'fluid'
+      });
+    }
+    if (state.activeJsonTab === 'handoff') {
+      return emitAgentHandoff(doc, {
+        scaleMode: els.selScaleMode?.value || 'fluid',
+        textPolicy: els.selTextPolicy?.value || 'auto'
+      });
+    }
 
     const copy = deepClone(doc);
     if (els.chkCompactAssets.checked && copy.assets) {
@@ -214,6 +234,31 @@
       doc = applyStressTestTexts(doc, stressMode);
     }
     doc = transformKeyValueFields(doc, els.selKvMode.value);
+    const textPolicy = els.selTextPolicy?.value || 'auto';
+    if (textPolicy !== 'auto') {
+      (function applyPolicy(node) {
+        if (node.type === 'Text' && node.text && !node.meta?.needsOcr) {
+          node.text.style = node.text.style || {};
+          if (textPolicy === 'nowrap') {
+            node.text.overflowPolicy = { mode: 'nowrap', maxLines: 1 };
+            node.text.style.whiteSpace = 'nowrap';
+            delete node.text.style.maxLines;
+            delete node.text.style.textOverflow;
+          } else if (textPolicy === 'ellipsis') {
+            node.text.overflowPolicy = { mode: 'ellipsis', maxLines: 1 };
+            node.text.style.maxLines = 1;
+            node.text.style.textOverflow = 'ellipsis';
+          } else if (textPolicy === 'wrap') {
+            node.text.overflowPolicy = { mode: 'wrap', maxLines: 0 };
+            node.text.style.whiteSpace = 'normal';
+            node.text.style.wordBreak = 'break-word';
+            delete node.text.style.maxLines;
+            delete node.text.style.textOverflow;
+          }
+        }
+        if (node.children) node.children.forEach(applyPolicy);
+      })(doc.root);
+    }
     state.irDoc = doc;
 
     renderStateControls();
@@ -391,6 +436,23 @@
     setStatus('已下载完整 design-ir2.json。');
   };
 
+  document.getElementById('btnExportHandoff').onclick = () => {
+    if (!state.irDoc || !state.l1Scene) return;
+    const md = emitAgentHandoff(state.irDoc, {
+      scaleMode: els.selScaleMode?.value || 'proportional',
+      textPolicy: els.selTextPolicy?.value || 'auto'
+    });
+    const blob = new Blob([md], { type: 'text/markdown;charset=utf-8' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = 'AGENT_HANDOFF.md';
+    a.click();
+    exportPng(state.rawSvg, state.l1Scene.flatNodes, state.l1Scene.viewport, {
+      annotated: true,
+      filename: 'annotated-for-ocr.png'
+    }).then(() => setStatus('已导出 Agent 交付包（AGENT_HANDOFF.md + annotated-for-ocr.png）。'));
+  };
+
   document.getElementById('btnExportCleanPng').onclick = () => {
     if (!state.l1Scene) return;
     exportPng(state.rawSvg, state.l1Scene.flatNodes, state.l1Scene.viewport, {
@@ -452,6 +514,7 @@
   els.selKvMode.onchange = recomputeAndRender;
   els.rngScale.oninput = recomputeAndRender;
   if (els.selScaleMode) els.selScaleMode.onchange = recomputeAndRender;
+  if (els.selTextPolicy) els.selTextPolicy.onchange = recomputeAndRender;
   els.rngCurtain.oninput = updateCurtainStyle;
   els.rngOpacity.oninput = updateCurtainStyle;
 

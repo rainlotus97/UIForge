@@ -21,12 +21,22 @@
       <button class="primary" id="btnParse">1. 解析并构建 IR2</button>
       <button id="btnCopyIr">复制当前输出</button>
       <button id="btnDownloadIr">下载 ir2.json</button>
+      <button id="btnExportHandoff" title="导出 AGENT_HANDOFF.md 与带编号标注图 (SoM)">导出交付包</button>
       <span class="sep"></span>
       <label class="ctrl-label">
         适配模式：
         <select id="selScaleMode">
           <option value="proportional" selected>比例尺等比</option>
           <option value="fluid">流体自适应</option>
+        </select>
+      </label>
+      <label class="ctrl-label">
+        文字策略：
+        <select id="selTextPolicy">
+          <option value="auto" selected>自动策略</option>
+          <option value="nowrap">单行不省略</option>
+          <option value="ellipsis">单行省略(...)</option>
+          <option value="wrap">允许换行</option>
         </select>
       </label>
       <label class="ctrl-label">
@@ -159,6 +169,9 @@
           <button class="tab" data-json-tab="manifest">VLM 摘要</button>
           <button class="tab" data-json-tab="html">HTML/CSS</button>
           <button class="tab" data-json-tab="arkui">鸿蒙 ArkTS</button>
+          <button class="tab" data-json-tab="swiftui">iOS SwiftUI</button>
+          <button class="tab" data-json-tab="compose">Android Compose</button>
+          <button class="tab" data-json-tab="handoff">Agent 交付</button>
         </div>
         <label class="mini-check" id="compactAssetsWrap">
           <input type="checkbox" id="chkCompactAssets" checked /> 折叠资产源码
@@ -178,6 +191,9 @@
   <script src="./packages/ir2-core/validator.js"></script>
   <script src="./packages/emitters/html-emitter.js"></script>
   <script src="./packages/emitters/arkui-emitter.js"></script>
+  <script src="./packages/emitters/swiftui-emitter.js"></script>
+  <script src="./packages/emitters/compose-emitter.js"></script>
+  <script src="./packages/emitters/handoff-emitter.js"></script>
   <script src="./packages/verifier/diff-engine.js"></script>
   <script src="./js/fixtures-bundle.js"></script>
   <script src="./js/app.js"></script>

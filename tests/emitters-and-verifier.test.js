@@ -3,6 +3,9 @@ const assert = require('node:assert/strict');
 
 const HtmlEmitter = require('../packages/emitters/html-emitter');
 const ArkUiEmitter = require('../packages/emitters/arkui-emitter');
+const SwiftUiEmitter = require('../packages/emitters/swiftui-emitter');
+const ComposeEmitter = require('../packages/emitters/compose-emitter');
+const HandoffEmitter = require('../packages/emitters/handoff-emitter');
 const ArkUiAdapter = require('../packages/verifier/arkui-probe/arkui-adapter');
 const DiffEngine = require('../packages/verifier/diff-engine');
 const SnapshotSchema = require('../packages/verifier/snapshot-schema');
@@ -387,4 +390,28 @@ test('HtmlEmitter and ArkUiEmitter support bounded proportional design-scale mod
   assert.match(htmlPropImg, /opacity%3D%220\.22%22/);
   assert.doesNotMatch(htmlPropImg, /text-overflow:ellipsis/);
   assert.match(htmlPropImg, /white-space:nowrap/);
+});
+
+test('SwiftUiEmitter, ComposeEmitter, and HandoffEmitter emit cross-platform code and annotated Agent handoff spec', () => {
+  const swift = SwiftUiEmitter.emitSwiftUI(SAMPLE_IR, { scaleMode: 'proportional' });
+  assert.match(swift, /struct IR2GeneratedView: View/);
+  assert.match(swift, /GeometryReader \{ proxy in/);
+  assert.match(swift, /\.scaleEffect\(scale, anchor: \.topLeading\)/);
+  assert.match(swift, /Toggle\("", isOn: \$state_switch_alerts_toggled\)/);
+
+  const compose = ComposeEmitter.emitCompose(SAMPLE_IR, { scaleMode: 'proportional' });
+  assert.match(compose, /@Composable\s+fun IR2GeneratedView\(\)/);
+  assert.match(compose, /BoxWithConstraints \{/);
+  assert.match(compose, /graphicsLayer\(scaleX = scale, scaleY = scale/);
+  assert.match(compose, /TextOverflow\.Ellipsis/);
+
+  const handoff = HandoffEmitter.emitAgentHandoff(SAMPLE_IR, {
+    scaleMode: 'proportional',
+    textPolicy: 'nowrap'
+  });
+  assert.match(handoff, /# Agent UI 复刻交付规范/);
+  assert.match(handoff, /annotated-for-ocr\.png/);
+  assert.match(handoff, /`proportional`/);
+  assert.match(handoff, /`nowrap`/);
+  assert.match(handoff, /自动碰撞预警/);
 });

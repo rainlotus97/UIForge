@@ -1,0 +1,272 @@
+(function (root, factory) {
+  const isNode = typeof module === 'object' && module.exports;
+  const utils = isNode ? require('../ir2-core/utils') : root.IR2.Utils;
+  const api = factory(utils);
+  if (isNode) {
+    module.exports = api;
+  }
+  if (root) {
+    root.IR2 = root.IR2 || {};
+    root.IR2.ComposeEmitter = api;
+  }
+})(typeof globalThis !== 'undefined' ? globalThis : window, function (Utils) {
+  const { round } = Utils;
+
+  function safeIdent(str) {
+    return 'state_' + String(str || 'flag').replace(/[^a-zA-Z0-9_]/g, '_');
+  }
+
+  function composeColor(colorStr) {
+    if (!colorStr) return 'Color.Transparent';
+    const s = String(colorStr).trim();
+    if (s.startsWith('#')) {
+      const hex = s.slice(1).toUpperCase();
+      if (hex.length === 6) return `Color(0xFF${hex})`;
+      if (hex.length === 8) return `Color(0x${hex.slice(6, 8)}${hex.slice(0, 6)})`;
+    }
+    const m = s.match(/^rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)(?:\s*,\s*([\d.]+))?\s*\)$/i);
+    if (m) {
+      const r = Math.round(Number(m[1])).toString(16).padStart(2, '0').toUpperCase();
+      const g = Math.round(Number(m[2])).toString(16).padStart(2, '0').toUpperCase();
+      const b = Math.round(Number(m[3])).toString(16).padStart(2, '0').toUpperCase();
+      const a = Math.round((m[4] !== undefined ? Number(m[4]) : 1) * 255).toString(16).padStart(2, '0').toUpperCase();
+      return `Color(0x${a}${r}${g}${b})`;
+    }
+    return `Color.Transparent /* ${s} */`;
+  }
+
+  function composeWeight(fw) {
+    const n = Number(fw || 400);
+    if (n >= 700) return 'FontWeight.Bold';
+    if (n >= 600) return 'FontWeight.SemiBold';
+    if (n >= 500) return 'FontWeight.Medium';
+    return 'FontWeight.Normal';
+  }
+
+  function buildModifierChain(node, parentType, opts = {}) {
+    const L = node.layout || {};
+    const st = node.style || {};
+    const mods = [];
+
+    if (L.margin && (L.margin.top || L.margin.right || L.margin.bottom || L.margin.left)) {
+      const m = L.margin;
+      mods.push(`.padding(start = ${m.left || 0}.dp, top = ${m.top || 0}.dp, end = ${m.right || 0}.dp, bottom = ${m.bottom || 0}.dp)`);
+    }
+    if (L.position === 'absolute' && L.inset) {
+      const ox = L.inset.left ?? -(L.inset.right ?? 0);
+      const oy = L.inset.top ?? -(L.inset.bottom ?? 0);
+      mods.push(`.offset(x = ${ox}.dp, y = ${oy}.dp)`);
+    }
+
+    if (L.width?.mode === 'fill' && parentType === 'Row') {
+      mods.push(`.weight(${L.width.weight || 1}f)`);
+    } else if (L.width?.mode === 'fill') {
+      mods.push('.fillMaxWidth()');
+    } else if (L.width?.mode === 'fixed') {
+      mods.push(`.width(${L.width.value}.dp)`);
+    }
+
+    if (L.height?.mode === 'fill' && parentType === 'Column') {
+      mods.push(`.weight(${L.height.weight || 1}f)`);
+    } else if (L.height?.mode === 'fill') {
+      mods.push('.fillMaxHeight()');
+    } else if (L.height?.mode === 'fixed') {
+      mods.push(`.height(${L.height.value}.dp)`);
+    }
+
+    const r = st.borderRadius?.topLeft || 0;
+    const shapeExpr = r >= 9999 ? 'CircleShape' : (r > 0 ? `RoundedCornerShape(${r}.dp)` : null);
+    if (shapeExpr) mods.push(`.clip(${shapeExpr})`);
+
+    if (Array.isArray(st.fills) && st.fills.length > 0) {
+      const top = st.fills[st.fills.length - 1];
+      if (top.type === 'solid') {
+        mods.push(`.background(${composeColor(top.color.value)}${shapeExpr ? `, ${shapeExpr}` : ''})`);
+      } else if (top.type === 'linearGradient' && top.stops?.length) {
+        const colors = top.stops.map(s => composeColor(s.color.value)).join(', ');
+        mods.push(`.background(Brush.linearGradient(listOf(${colors}))${shapeExpr ? `, ${shapeExpr}` : ''})`);
+      }
+    }
+
+    if (st.border?.all?.paint?.type === 'solid') {
+      mods.push(`.border(${st.border.all.width || 1}.dp, ${composeColor(st.border.all.paint.color.value)}, ${shapeExpr || 'RectangleShape'})`);
+    }
+
+    if (L.padding && !opts.omitPadding) {
+      const p = L.padding;
+      if (p.top || p.right || p.bottom || p.left) {
+        mods.push(`.padding(start = ${p.left || 0}.dp, top = ${p.top || 0}.dp, end = ${p.right || 0}.dp, bottom = ${p.bottom || 0}.dp)`);
+      }
+    }
+
+    return mods.length ? `Modifier${mods.join('')}` : 'Modifier';
+  }
+
+  function emitCompose(irDoc, options = {}) {
+    const fnName = options.componentName || 'IR2GeneratedView';
+    const isProp = options.scaleMode === 'proportional';
+    const rootBox = irDoc.root?.layout?.boundingBox || {};
+    const designW = Math.max(1, rootBox.width || irDoc.meta?.viewport?.width || 1);
+    const designH = Math.max(1, rootBox.height || irDoc.meta?.viewport?.height || 1);
+    const states = Array.isArray(irDoc.states) ? irDoc.states : [];
+    const stateByTrigger = new Map();
+    for (const st of states) {
+      if (st.triggerNodeId) stateByTrigger.set(st.triggerNodeId, st);
+    }
+
+    const lines = [];
+    lines.push('// Auto-generated by IR2 Jetpack Compose Emitter (schemaVersion 2.2.0)');
+    lines.push('import androidx.compose.foundation.*');
+    lines.push('import androidx.compose.foundation.layout.*');
+    lines.push('import androidx.compose.foundation.shape.*');
+    lines.push('import androidx.compose.material3.*');
+    lines.push('import androidx.compose.runtime.*');
+    lines.push('import androidx.compose.ui.*');
+    lines.push('import androidx.compose.ui.draw.clip');
+    lines.push('import androidx.compose.ui.graphics.*');
+    lines.push('import androidx.compose.ui.text.font.FontWeight');
+    lines.push('import androidx.compose.ui.text.style.TextOverflow');
+    lines.push('import androidx.compose.ui.unit.*');
+    lines.push('');
+    lines.push('@Composable');
+    lines.push(`fun ${fnName}() {`);
+
+    for (const st of states) {
+      lines.push(`  var ${safeIdent(st.id)} by remember { mutableStateOf(${st.defaultActive ? 'true' : 'false'}) }`);
+    }
+    if (states.length > 0) lines.push('');
+
+    function emitNode(node, parentType, depth) {
+      const indent = '  '.repeat(depth);
+      const L = node.layout || {};
+      const mod = buildModifierChain(node, parentType);
+
+      if (node.meta?.unparsedEffects?.length) {
+        lines.push(`${indent}// [Agent Note] Unparsed SVG effects: ${node.meta.unparsedEffects.join(', ')}`);
+      }
+
+      if (node.type === 'Spacer') {
+        lines.push(`${indent}Spacer(modifier = Modifier.weight(1f))`);
+        return;
+      }
+
+      if (node.type === 'Divider') {
+        const fill = node.style?.fills?.[0]?.color?.value || 'rgba(255,255,255,0.12)';
+        lines.push(`${indent}Box(modifier = ${mod}.background(${composeColor(fill)}))`);
+        return;
+      }
+
+      if (node.type === 'Text' && node.text) {
+        const ts = node.text.style || {};
+        const ov = node.text.overflowPolicy;
+        const extraArgs = [];
+        if (ts.fontSize) extraArgs.push(`fontSize = ${ts.fontSize}.sp`);
+        if (ts.fontWeight) extraArgs.push(`fontWeight = ${composeWeight(ts.fontWeight)}`);
+        if (ts.fill?.type === 'solid') extraArgs.push(`color = ${composeColor(ts.fill.color.value)}`);
+        if (ov?.mode === 'nowrap') {
+          extraArgs.push('maxLines = 1');
+          extraArgs.push('softWrap = false');
+        } else if (ov?.mode === 'ellipsis') {
+          extraArgs.push(`maxLines = ${ov.maxLines || 1}`);
+          extraArgs.push('overflow = TextOverflow.Ellipsis');
+        }
+        lines.push(`${indent}Text(`);
+        lines.push(`${indent}  text = ${JSON.stringify(node.text.content)},`);
+        lines.push(`${indent}  modifier = ${mod}${extraArgs.length ? ',' : ''}`);
+        extraArgs.forEach((arg, idx) => {
+          lines.push(`${indent}  ${arg}${idx < extraArgs.length - 1 ? ',' : ''}`);
+        });
+        lines.push(`${indent})`);
+        return;
+      }
+
+      if (node.type === 'Vector' || node.type === 'Image') {
+        const assetName = node.media?.assetId || node.id;
+        lines.push(`${indent}// [Agent Note] Vector/bitmap asset "${assetName}"`);
+        lines.push(`${indent}Box(modifier = ${mod})`);
+        return;
+      }
+
+      if (node.type === 'Switch') {
+        const st = stateByTrigger.get(node.id);
+        const varName = st ? safeIdent(st.id) : 'true';
+        lines.push(`${indent}Switch(checked = ${varName}, onCheckedChange = { ${st ? `${varName} = it` : ''} }, modifier = ${mod})`);
+        return;
+      }
+
+      const children = node.children || [];
+      if (node.type === 'Scroll') {
+        const isHoriz = L.scrollDirection === 'horizontal';
+        const tag = isHoriz ? 'Row' : 'Column';
+        const scrollMod = `${mod}.${isHoriz ? 'horizontalScroll' : 'verticalScroll'}(rememberScrollState())`;
+        lines.push(`${indent}${tag}(modifier = ${scrollMod}, ${isHoriz ? 'horizontalArrangement' : 'verticalArrangement'} = Arrangement.spacedBy(${L.gap || 0}.dp)) {`);
+        for (const ch of children) emitNode(ch, tag, depth + 1);
+        lines.push(`${indent}}`);
+        return;
+      }
+
+      const absChildren = children.filter(c => c.layout?.position === 'absolute');
+      const flowChildren = children.filter(c => c.layout?.position !== 'absolute');
+
+      if (node.type === 'Stack' || (absChildren.length > 0 && flowChildren.length > 0)) {
+        lines.push(`${indent}Box(modifier = ${mod}) {`);
+        if (flowChildren.length > 0) {
+          const innerTag = node.type === 'Row' ? 'Row' : 'Column';
+          lines.push(`${indent}  ${innerTag}(${innerTag === 'Row' ? 'horizontalArrangement' : 'verticalArrangement'} = Arrangement.spacedBy(${L.gap || 0}.dp)) {`);
+          for (const ch of flowChildren) emitNode(ch, innerTag, depth + 2);
+          lines.push(`${indent}  }`);
+        }
+        for (const ch of absChildren) emitNode(ch, 'Box', depth + 1);
+        lines.push(`${indent}}`);
+        return;
+      }
+
+      if (node.type === 'Grid' && L.grid) {
+        const cols = L.grid.templateColumns?.length || 2;
+        lines.push(`${indent}// [Agent Note] ${cols}-column Grid (rowGap=${L.rowGap || 0}.dp, columnGap=${L.columnGap || 0}.dp)`);
+        lines.push(`${indent}Column(modifier = ${mod}, verticalArrangement = Arrangement.spacedBy(${L.rowGap || 0}.dp)) {`);
+        for (let i = 0; i < children.length; i += cols) {
+          lines.push(`${indent}  Row(horizontalArrangement = Arrangement.spacedBy(${L.columnGap || 0}.dp)) {`);
+          for (let c = 0; c < cols && i + c < children.length; c++) {
+            emitNode(children[i + c], 'Row', depth + 2);
+          }
+          lines.push(`${indent}  }`);
+        }
+        lines.push(`${indent}}`);
+        return;
+      }
+
+      if (node.type === 'Row') {
+        const arr = L.justifyContent === 'space-between'
+          ? 'Arrangement.SpaceBetween'
+          : `Arrangement.spacedBy(${L.gap || 0}.dp)`;
+        lines.push(`${indent}Row(modifier = ${mod}, horizontalArrangement = ${arr}) {`);
+        for (const ch of children) emitNode(ch, 'Row', depth + 1);
+        lines.push(`${indent}}`);
+        return;
+      }
+
+      lines.push(`${indent}Column(modifier = ${mod}, verticalArrangement = Arrangement.spacedBy(${L.gap || 0}.dp)) {`);
+      for (const ch of children) emitNode(ch, 'Column', depth + 1);
+      lines.push(`${indent}}`);
+    }
+
+    if (isProp) {
+      lines.push('  BoxWithConstraints {');
+      lines.push(`    val scale = (maxWidth.value / ${designW}f).coerceIn(0.5f, 2.0f)`);
+      lines.push(`    Box(modifier = Modifier.width((${designW} * scale).dp).height((${designH} * scale).dp)) {`);
+      lines.push(`      Box(modifier = Modifier.width(${designW}.dp).height(${designH}.dp).graphicsLayer(scaleX = scale, scaleY = scale, transformOrigin = TransformOrigin(0f, 0f))) {`);
+      emitNode(irDoc.root, null, 4);
+      lines.push('      }');
+      lines.push('    }');
+      lines.push('  }');
+    } else {
+      emitNode(irDoc.root, null, 1);
+    }
+
+    lines.push('}');
+    return lines.join('\n');
+  }
+
+  return { emitCompose };
+});
