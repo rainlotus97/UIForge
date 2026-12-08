@@ -340,6 +340,7 @@
     return {
       id,
       type,
+      _isVirtual: true,
       layout: {
         boundingBox: box,
         width: { mode: 'hug' },
@@ -539,8 +540,7 @@
       }
       const minSlot = Math.min(...dividedSlotWidths);
       const maxSlot = Math.max(...dividedSlotWidths);
-      // Never force asymmetric sidebar+content splits (e.g. 220px | 800px) into equal-width columns
-      if (maxSlot / Math.max(1, minSlot) > 1.45) {
+      if (maxSlot - minSlot > Math.max(12, minSlot * 0.2)) {
         isDividedEqualRow = false;
       }
     }
@@ -548,7 +548,7 @@
     const isEqualCardRow = isEdgeToEdge &&
       sorted.length >= 2 &&
       sorted.every(n => n.type === 'Column' || n.type === 'Box') &&
-      (maxContentW / minContentW <= 1.45);
+      (maxContentW - minContentW <= Math.max(12, minContentW * 0.2));
 
     if (isEqualCardRow || isDividedEqualRow) {
       for (const card of contentNodes) {
@@ -1079,10 +1079,10 @@
   }
 
   /**
-   * Compile-time 1:1 coordinate conservation check for inferred Column/Row containers.
-   * Returns false if Flex flow would drift any child by > tol px or clip inside pBox.
+   * Compile-time 1:1 4-box (x, y, width, height) conservation check for inferred Column/Row containers.
+   * Returns false if Flex flow would drift, resize, or clip any child or container height by > tol px.
    */
-  function checkFlowConservation(container, pBox, pBorderW = 0, tol = 3.5) {
+  function checkFlowConservation(container, pBox, pBorderW = 0, tol = 4) {
     if (!container || (container.type !== 'Column' && container.type !== 'Row')) return true;
     const flowChildren = (container.children || []).filter(c => c.layout?.position !== 'absolute');
     if (flowChildren.length === 0) return true;
@@ -1098,6 +1098,13 @@
     const innerW = Math.max(1, pBox.width - bw * 2 - padL - padR);
     const innerH = Math.max(1, pBox.height - bw * 2 - padT - padB);
     const gap = container.layout.gap || 0;
+
+    const checkVirtualChild = (ch, chBox) => {
+      if (ch._isVirtual && (ch.type === 'Row' || ch.type === 'Column')) {
+        return checkFlowConservation(ch, chBox, 0, tol);
+      }
+      return true;
+    };
 
     if (container.type === 'Row') {
       if (container.layout.justifyContent === 'space-between' && flowChildren.length >= 2) {
@@ -1116,11 +1123,11 @@
               ? contentY + innerH - cb.height
               : contentY + (ch.layout.margin?.top || 0);
           if (Math.abs(predY - cb.y) > tol) return false;
+          if (!checkVirtualChild(ch, cb)) return false;
         }
         return true;
       }
 
-      const fillChildren = flowChildren.filter(c => c.layout.width?.mode === 'fill');
       let availFlexW = innerW - gap * Math.max(0, flowChildren.length - 1);
       let totalWeight = 0;
       for (const ch of flowChildren) {
@@ -1151,7 +1158,11 @@
             ? contentY + innerH - cb.height
             : contentY + mT;
         if (Math.abs(predX - cb.x) > tol || Math.abs(predY - cb.y) > tol) return false;
+        if (ch.type !== 'Text' && !ch._isVirtual && ch.layout.width?.mode === 'fill' && Math.abs(predW - cb.width) > tol) {
+          return false;
+        }
         if (container.layout.clipsContent && predX + predW > pBox.x + pBox.width + 2) return false;
+        if (!checkVirtualChild(ch, { x: predX, y: predY, width: predW, height: cb.height })) return false;
         curX = predX + predW + mR + gap;
       }
       return true;
@@ -1173,9 +1184,15 @@
           ? contentX + innerW - predW - mR
           : contentX + mL;
       if (Math.abs(predX - cb.x) > tol || Math.abs(predY - cb.y) > tol) return false;
+      if (ch.type !== 'Text' && ch.type !== 'Divider' && ch.type !== 'Grid' && !ch._isVirtual && ch.layout.width?.mode === 'fill' && Math.abs(predW - cb.width) > tol) {
+        return false;
+      }
       if (container.layout.clipsContent && predY + cb.height > pBox.y + pBox.height + 2) return false;
+      if (!checkVirtualChild(ch, { x: predX, y: predY, width: predW, height: cb.height })) return false;
       curY = predY + cb.height + mB + gap;
     }
+    const usedH = (curY - gap) + padB + bw - pBox.y;
+    if (container.layout.clipsContent && usedH > pBox.height + 2) return false;
     return true;
   }
 
@@ -1327,8 +1344,8 @@
         node.layout.justifyContent = leftGap <= rightGap ? 'start' : 'end';
       }
       adaptPillOrButtonSizing(node);
-      if (!isRoot && !checkFlowConservation(node, pBox, pBorderW, 4)) {
-        return promoteToExactStack(node, node.children, pBox);
+      if (!checkFlowConservation(node, pBox, pBorderW, 4)) {
+        return promoteToExactStack(node, [...workChildren, ...overlays], pBox);
       }
       return node;
     }
@@ -1463,11 +1480,11 @@
       }
 
       const hasTextDescendant = finalItems.some(it => it.type === 'Text' || (it.children && it.children.some(c => c.type === 'Text')));
-      if (!isRoot && (pBox.width >= 200 || hasTextDescendant) && node.layout.responsive?.policy !== 'proportional') {
+      if (!isRoot && !node.layout.clipsContent && (pBox.width >= 200 || hasTextDescendant) && node.layout.responsive?.policy !== 'proportional') {
         node.layout.height = { mode: 'hug' };
         node.layout.minHeight = { mode: 'fixed', value: pBox.height };
       }
-      if (!isRoot && !checkFlowConservation(node, pBox, pBorderW, 4)) {
+      if (!checkFlowConservation(node, pBox, pBorderW, 4)) {
         return promoteToExactStack(node, [...workChildren, ...overlays], pBox);
       }
       return node;
@@ -1548,8 +1565,8 @@
       }
 
       adaptPillOrButtonSizing(node);
-      if (!isRoot && !checkFlowConservation(node, pBox, pBorderW, 4)) {
-        return promoteToExactStack(node, node.children, pBox);
+      if (!checkFlowConservation(node, pBox, pBorderW, 4)) {
+        return promoteToExactStack(node, [...workChildren, ...overlays], pBox);
       }
       return node;
     }
@@ -1578,6 +1595,7 @@
     delete node._paintOrder;
     delete node._isUnderlay;
     delete node._isEqualColRow;
+    delete node._isVirtual;
     const fillsCount = (node.style && node.style.fills) ? node.style.fills.length : 0;
     const hasUnparsed = Boolean(node.meta.unparsedEffects && node.meta.unparsedEffects.length > 0);
     const hasBlend = Boolean(node.style && node.style.mixBlendMode && node.style.mixBlendMode !== 'normal');
