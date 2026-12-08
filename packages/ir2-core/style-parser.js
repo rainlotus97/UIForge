@@ -110,19 +110,54 @@
     return { x, y };
   }
 
+  function collectGradientChain(gradEl, rootSvg) {
+    const chain = [];
+    const seen = new Set();
+    let cur = gradEl;
+    let guard = 0;
+    while (cur && guard++ < 6) {
+      chain.push(cur);
+      const id = cur.getAttribute('id');
+      if (id) seen.add(id);
+      const href = cur.getAttribute('href') || cur.getAttribute('xlink:href');
+      if (!href || !href.startsWith('#') || !rootSvg) break;
+      const nextId = href.slice(1);
+      if (seen.has(nextId)) break;
+      cur = queryDefByUrl(rootSvg, `url(#${nextId})`);
+    }
+    return chain;
+  }
+
+  function getChainAttr(chain, attrName) {
+    for (const node of chain) {
+      const val = node.getAttribute(attrName);
+      if (val !== null && val !== undefined && val !== '') return val;
+    }
+    return null;
+  }
+
+  function getChainStops(chain) {
+    for (const node of chain) {
+      const stops = Array.from(node.querySelectorAll('stop'));
+      if (stops.length > 0) return stops;
+    }
+    return [];
+  }
+
   /** Parse <linearGradient> into IR2 linearGradient Paint */
-  function parseLinearGradient(gradEl, fillOpacity = 1, targetBox = null) {
-    const units = gradEl.getAttribute('gradientUnits') || 'objectBoundingBox';
+  function parseLinearGradient(gradEl, fillOpacity = 1, targetBox = null, rootSvg = null) {
+    const chain = collectGradientChain(gradEl, rootSvg || gradEl.ownerSVGElement || null);
+    const units = getChainAttr(chain, 'gradientUnits') || 'objectBoundingBox';
     const isUserSpace = units === 'userSpaceOnUse';
     const w = isUserSpace && targetBox && targetBox.width > 0 ? targetBox.width : 1;
     const h = isUserSpace && targetBox && targetBox.height > 0 ? targetBox.height : 1;
     const ox = isUserSpace && targetBox ? targetBox.x : 0;
     const oy = isUserSpace && targetBox ? targetBox.y : 0;
 
-    const rawX1 = gradEl.getAttribute('x1');
-    const rawY1 = gradEl.getAttribute('y1');
-    const rawX2 = gradEl.getAttribute('x2');
-    const rawY2 = gradEl.getAttribute('y2');
+    const rawX1 = getChainAttr(chain, 'x1');
+    const rawY1 = getChainAttr(chain, 'y1');
+    const rawX2 = getChainAttr(chain, 'x2');
+    const rawY2 = getChainAttr(chain, 'y2');
 
     let p1 = {
       x: isUserSpace && rawX1 !== null && !String(rawX1).endsWith('%') ? parseFloat(rawX1) : parseCoordValue(rawX1, 0, 1),
@@ -133,7 +168,7 @@
       y: isUserSpace && rawY2 !== null && !String(rawY2).endsWith('%') ? parseFloat(rawY2) : parseCoordValue(rawY2, 0, 1)
     };
 
-    const gt = gradEl.getAttribute('gradientTransform');
+    const gt = getChainAttr(chain, 'gradientTransform');
     if (gt) {
       p1 = applyTransformStrToPoint(p1, gt);
       p2 = applyTransformStrToPoint(p2, gt);
@@ -151,7 +186,7 @@
     if (angle < 0) angle += 360;
     angle = angle % 360;
 
-    const stops = Array.from(gradEl.querySelectorAll('stop')).map(stop => {
+    const stops = getChainStops(chain).map(stop => {
       const stopColor = stop.getAttribute('stop-color') || (stop.style && stop.style.stopColor) || '#000000';
       const rawStopOp = stop.getAttribute('stop-opacity') ?? (stop.style && stop.style.stopOpacity !== '' ? stop.style.stopOpacity : null) ?? '1';
       const stopOp = parseFloat(rawStopOp);
@@ -173,13 +208,14 @@
   }
 
   /** Parse <radialGradient> into IR2 radialGradient Paint */
-  function parseRadialGradient(gradEl, fillOpacity = 1, targetBox = null) {
-    const units = gradEl.getAttribute('gradientUnits') || 'objectBoundingBox';
+  function parseRadialGradient(gradEl, fillOpacity = 1, targetBox = null, rootSvg = null) {
+    const chain = collectGradientChain(gradEl, rootSvg || gradEl.ownerSVGElement || null);
+    const units = getChainAttr(chain, 'gradientUnits') || 'objectBoundingBox';
     const isUserSpace = units === 'userSpaceOnUse';
 
-    let cx = parseCoordValue(gradEl.getAttribute('cx'), 0.5, 1);
-    let cy = parseCoordValue(gradEl.getAttribute('cy'), 0.5, 1);
-    let r = parseCoordValue(gradEl.getAttribute('r'), 0.5, 1);
+    let cx = parseCoordValue(getChainAttr(chain, 'cx'), 0.5, 1);
+    let cy = parseCoordValue(getChainAttr(chain, 'cy'), 0.5, 1);
+    let r = parseCoordValue(getChainAttr(chain, 'r'), 0.5, 1);
 
     if (isUserSpace && targetBox && targetBox.width > 0 && targetBox.height > 0) {
       cx = (cx - targetBox.x) / targetBox.width;
@@ -187,14 +223,14 @@
       r = r / Math.max(targetBox.width, targetBox.height);
     }
 
-    const gt = gradEl.getAttribute('gradientTransform');
+    const gt = getChainAttr(chain, 'gradientTransform');
     if (gt) {
       const pt = applyTransformStrToPoint({ x: cx, y: cy }, gt);
       cx = pt.x;
       cy = pt.y;
     }
 
-    const stops = Array.from(gradEl.querySelectorAll('stop')).map(stop => {
+    const stops = getChainStops(chain).map(stop => {
       const stopColor = stop.getAttribute('stop-color') || (stop.style && stop.style.stopColor) || '#000000';
       const rawStopOp = stop.getAttribute('stop-opacity') ?? (stop.style && stop.style.stopOpacity !== '' ? stop.style.stopOpacity : null) ?? '1';
       const stopOp = parseFloat(rawStopOp);
@@ -255,6 +291,14 @@
     return paint;
   }
 
+  function resolveConcreteColor(rawColor, cs, el) {
+    if (!rawColor) return rawColor;
+    if (String(rawColor).trim().toLowerCase() === 'currentcolor') {
+      return (cs && cs.color) || (el && el.getAttribute('color')) || '#FFFFFF';
+    }
+    return rawColor;
+  }
+
   /** Resolve fill paint (solid / linearGradient / radialGradient / pattern image) */
   function resolveFillPaint(el, cs, rootSvg, assets, targetBox = null) {
     const rawFill = el.getAttribute('fill') || (cs && cs.fill) || '';
@@ -265,12 +309,13 @@
     const defEl = queryDefByUrl(rootSvg, rawFill);
     if (defEl) {
       const tag = defEl.tagName.toLowerCase();
-      if (tag === 'lineargradient') return parseLinearGradient(defEl, fillOpacity, targetBox);
-      if (tag === 'radialgradient') return parseRadialGradient(defEl, fillOpacity, targetBox);
+      if (tag === 'lineargradient') return parseLinearGradient(defEl, fillOpacity, targetBox, rootSvg);
+      if (tag === 'radialgradient') return parseRadialGradient(defEl, fillOpacity, targetBox, rootSvg);
       if (tag === 'pattern') return parsePatternImage(defEl, fillOpacity, assets);
     }
 
-    const colorVal = normalizeColor((cs && cs.fill) || rawFill, fillOpacity);
+    const concrete = resolveConcreteColor((cs && cs.fill) || rawFill, cs, el);
+    const colorVal = normalizeColor(concrete, fillOpacity);
     if (!colorVal) return null;
     return { type: 'solid', color: { value: colorVal } };
   }
@@ -286,9 +331,10 @@
     let paint = null;
     const defEl = queryDefByUrl(rootSvg, rawStroke);
     if (defEl && defEl.tagName.toLowerCase() === 'lineargradient') {
-      paint = parseLinearGradient(defEl, strokeOpacity, targetBox);
+      paint = parseLinearGradient(defEl, strokeOpacity, targetBox, rootSvg);
     } else {
-      const colorVal = normalizeColor((cs && cs.stroke) || rawStroke, strokeOpacity);
+      const concrete = resolveConcreteColor((cs && cs.stroke) || rawStroke, cs, el);
+      const colorVal = normalizeColor(concrete, strokeOpacity);
       if (!colorVal) return null;
       paint = { type: 'solid', color: { value: colorVal } };
     }
@@ -336,20 +382,29 @@
       const d = (el.getAttribute('d') || '').trim();
       const subpaths = d.split(/(?=[Mm])/).filter(s => s.trim().length > 0);
       if (subpaths.length !== 1) return undefined;
-      const bx = box ? box.x : 0;
-      const by = box ? box.y : 0;
+      let lb = null;
+      try {
+        if (typeof el.getBBox === 'function') {
+          const rawB = el.getBBox();
+          if (rawB && rawB.width > 0 && rawB.height > 0) lb = rawB;
+        }
+      } catch (_) { }
+      const bx = lb ? lb.x : (box ? box.x : 0);
+      const by = lb ? lb.y : (box ? box.y : 0);
+      const scaleX = lb && box && box.width > 0 ? box.width / lb.width : 1;
+      const scaleY = lb && box && box.height > 0 ? box.height / lb.height : 1;
       const maxR = box && box.width > 0 && box.height > 0 ? Math.min(box.width, box.height) * 0.5 + 1 : 120;
-      // Match M x (y+r) C ... or M (x+r) y [LH] ...
-      const mStart = d.match(/^M\s*([-\d.]+)[\s,]+([-\d.]+)\s*([CLH])/i);
+      // Match M x (y+r) [CA] ... or M (x+r) y [LH] ...
+      const mStart = d.match(/^M\s*([-\d.]+)[\s,]+([-\d.]+)\s*([CLHA])/i);
       if (mStart) {
         const sx = parseFloat(mStart[1]);
         const sy = parseFloat(mStart[2]);
         const cmd = mStart[3].toUpperCase();
         let val = 0;
-        if (cmd === 'C' && Math.abs(sx - bx) <= 6) {
-          val = sy - by;
+        if ((cmd === 'C' || cmd === 'A') && Math.abs(sx - bx) <= 6) {
+          val = (sy - by) * scaleY;
         } else if ((cmd === 'L' || cmd === 'H') && Math.abs(sy - by) <= 6) {
-          val = sx - bx;
+          val = (sx - bx) * scaleX;
         }
         if (val > 0 && val <= Math.min(120, maxR)) {
           const r = round(val);

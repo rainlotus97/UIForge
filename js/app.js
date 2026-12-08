@@ -8,6 +8,7 @@
     buildCompactManifest,
     buildVlmPrompt,
     applyVlmPatch,
+    renderOcrGlyphCrops,
     transformKeyValueFields,
     applyStressTestTexts
   } = ns.VlmBridge;
@@ -22,7 +23,8 @@
     irDoc: null,
     activeMidTab: 'sidebyside',
     activeJsonTab: 'ir2',
-    activeStates: {}
+    activeStates: {},
+    parseToken: 0
   };
 
   const els = {
@@ -249,6 +251,46 @@
     els.jsonOutput.value = formatOutputForView(state.irDoc);
   }
 
+  async function autoHydrateOutlinedTexts(runToken, platform, s) {
+    if (!state.hydratedIrDoc) return;
+    const crops = await renderOcrGlyphCrops(state.hydratedIrDoc);
+    if (crops.length === 0 || runToken !== state.parseToken) return;
+
+    const endpoints = window.location.protocol === 'file:'
+      ? ['http://127.0.0.1:4173/api/ocr']
+      : ['/api/ocr'];
+
+    for (const url of endpoints) {
+      try {
+        const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+        const timer = ctrl ? setTimeout(() => ctrl.abort(), 8000) : null;
+        const resp = await fetch(url, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ items: crops }),
+          ...(ctrl ? { signal: ctrl.signal } : {})
+        });
+        if (timer) clearTimeout(timer);
+        if (!resp.ok) continue;
+        const data = await resp.json();
+        if (runToken !== state.parseToken) return;
+        const texts = data && data.texts ? data.texts : {};
+        const recognizedKeys = Object.keys(texts);
+        if (recognizedKeys.length > 0) {
+          const { doc, updatedCount } = applyVlmPatch(state.hydratedIrDoc, texts);
+          state.hydratedIrDoc = doc;
+          recomputeAndRender();
+          const st2 = validateIR2(state.irDoc).stats;
+          setStatus(`IR2 v2.2 构建完成（来源：${platform}）：已自动识别 ${updatedCount}/${crops.length} 处转曲文案为原生文本，${st2.gridNodes} Grid、${st2.assetCount} 资产、${st2.tokenCount} Tokens。`);
+        }
+        return;
+      } catch (_) { }
+    }
+    if (runToken === state.parseToken) {
+      setStatus(`IR2 v2.2 构建完成（来源：${platform}）：${s.gridNodes} Grid、${s.assetCount} 资产、${s.tokenCount} Tokens（提示：启动 npm run dev 可自动识别转曲文字为原生文本）。`);
+    }
+  }
+
   function runPipeline() {
     const raw = els.svgInput.value.trim();
     if (!raw.includes('<svg')) {
@@ -256,6 +298,7 @@
       return;
     }
 
+    const runToken = ++state.parseToken;
     state.rawSvg = raw;
     state.activeStates = {};
     els.sandbox.innerHTML = raw;
@@ -274,6 +317,9 @@
 
     const s = validateIR2(state.irDoc).stats;
     setStatus(`IR2 v2.2 构建完成（来源：${platform}）：${s.gridNodes} Grid、${s.assetCount} 资产、${s.tokenCount} Tokens、${s.stateCount} 交互态。`);
+    if (s.pendingOcrNodes > 0) {
+      autoHydrateOutlinedTexts(runToken, platform, s);
+    }
   }
 
   // Event listeners

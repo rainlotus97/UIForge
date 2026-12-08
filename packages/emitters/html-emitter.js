@@ -31,6 +31,9 @@
 }
 .ir2-clickable { cursor: pointer; }
 .ir2-hidden { display: none !important; }
+.ir2-scroll { scrollbar-width: thin; scrollbar-color: rgba(255,255,255,0.22) transparent; }
+.ir2-scroll::-webkit-scrollbar { width: 5px; height: 5px; }
+.ir2-scroll::-webkit-scrollbar-thumb { background: rgba(255,255,255,0.22); border-radius: 999px; }
 `.trim();
 
   function paintToCssBackground(paint, assets, asImageLayer = false) {
@@ -307,15 +310,13 @@
       if (L.minHeight && !styles.minHeight) styles.minHeight = dimToCss(L.minHeight);
       if (L.maxWidth) {
         styles.maxWidth = dimToCss(L.maxWidth);
-        if (node.type === 'Row' || node.type === 'Column') styles.overflow = 'hidden';
       }
 
       if (typeof L.flexGrow === 'number' && !styles.flex) styles.flexGrow = String(L.flexGrow);
       if (typeof L.flexShrink === 'number' && !styles.flex) {
-        styles.flexShrink = String(L.flexShrink);
-        if (L.flexShrink > 0 && (node.type === 'Column' || node.type === 'Row')) {
-          styles.overflow = 'hidden';
-        }
+        styles.flexShrink = parentType === 'Scroll' ? '0' : String(L.flexShrink);
+      } else if (parentType === 'Scroll' && !styles.flex) {
+        styles.flexShrink = '0';
       }
 
       if (L.padding) {
@@ -328,13 +329,19 @@
         styles.margin = `${L.margin.top || 0}px ${L.margin.right || 0}px ${L.margin.bottom || 0}px ${L.margin.left || 0}px`;
       }
 
-      if (node.type === 'Column' || node.type === 'Row' || node.type === 'Switch') {
+      if (node.type === 'Column' || node.type === 'Row' || node.type === 'Switch' || node.type === 'Scroll') {
         styles.display = 'flex';
-        styles.flexDirection = node.type === 'Column' ? 'column' : 'row';
+        const isHoriz = node.type === 'Row' || node.type === 'Switch' || (node.type === 'Scroll' && L.scrollDirection === 'horizontal');
+        styles.flexDirection = isHoriz ? 'row' : 'column';
         if (L.gap) styles.gap = `${L.gap}px`;
         if (L.justifyContent) styles.justifyContent = alignToCss(L.justifyContent);
         if (L.alignItems) styles.alignItems = alignToCss(L.alignItems);
         if (node.type === 'Switch') classes.push('ir2-clickable');
+        if (node.type === 'Scroll') {
+          classes.push('ir2-scroll');
+          styles.overflowX = L.scrollDirection === 'horizontal' ? 'auto' : 'hidden';
+          styles.overflowY = L.scrollDirection === 'horizontal' ? 'hidden' : 'auto';
+        }
       } else if (node.type === 'Grid' && L.grid) {
         styles.display = 'grid';
         styles.gridTemplateColumns = L.grid.templateColumns

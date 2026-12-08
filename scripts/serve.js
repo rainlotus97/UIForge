@@ -1,6 +1,7 @@
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
+const { recognizeGlyphCrops } = require('../packages/ir2-core/local-ocr');
 
 const ROOT = path.resolve(__dirname, '..');
 const PORT = parseInt(process.env.PORT || '4173', 10);
@@ -17,9 +18,56 @@ const MIME = {
   '.ets': 'text/plain; charset=utf-8'
 };
 
+function readJsonBody(req, limitBytes = 12 * 1024 * 1024) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let total = 0;
+    req.on('data', (chunk) => {
+      total += chunk.length;
+      if (total > limitBytes) {
+        reject(new Error('Request body too large'));
+        req.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on('end', () => {
+      try {
+        resolve(JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}'));
+      } catch (err) {
+        reject(err);
+      }
+    });
+    req.on('error', reject);
+  });
+}
+
 function startServer(port = PORT) {
-  const server = http.createServer((req, res) => {
+  const server = http.createServer(async (req, res) => {
     const reqPath = (req.url || '/').split('?')[0];
+
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+    if (req.method === 'OPTIONS') {
+      res.writeHead(204);
+      res.end();
+      return;
+    }
+
+    if (reqPath === '/api/ocr' && req.method === 'POST') {
+      try {
+        const body = await readJsonBody(req);
+        const result = await recognizeGlyphCrops(body.items || [], { langTag: body.langTag });
+        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify(result));
+      } catch (err) {
+        res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ texts: {}, error: err.message }));
+      }
+      return;
+    }
+
     const rel = reqPath === '/' ? '/index.html' : reqPath;
     const safePath = path.normalize(rel).replace(/^(\.\.[/\\])+/, '');
     const fullPath = path.join(ROOT, safePath);

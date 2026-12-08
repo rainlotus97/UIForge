@@ -11,7 +11,7 @@
     root.IR2.L1Extractor = api;
   }
 })(typeof globalThis !== 'undefined' ? globalThis : window, function (Utils, StyleParser) {
-  const { round, boxesMatch, boxesOverlap, unionBox, shortHash, namespaceSvgIds } = Utils;
+  const { round, normalizeColor, boxesMatch, boxesOverlap, boxContains, unionBox, shortHash, namespaceSvgIds } = Utils;
   const { resolveFillPaint, parseCornerRadius, parseCssFilterString, extractFullStyle, queryDefByUrl, parseSvgFilterDef, applyOpacityToPaint } = StyleParser;
 
   const IGNORE_TAGS = new Set([
@@ -306,31 +306,69 @@
 
   function expandUseElements(rootSvg) {
     const doc = rootSvg.ownerDocument;
-    const uses = Array.from(rootSvg.querySelectorAll('use'));
-    for (const useEl of uses) {
-      const href = useEl.getAttribute('href') || useEl.getAttribute('xlink:href');
-      if (!href || !href.startsWith('#')) continue;
-      let target = null;
-      try {
-        target = rootSvg.querySelector(href);
-      } catch (_) { }
-      if (!target) continue;
+    const copyAttrs = ['id', 'data-name', 'fill', 'stroke', 'stroke-width', 'stroke-opacity', 'fill-opacity', 'opacity', 'style', 'class', 'clip-path', 'filter', 'mask', 'color'];
+    for (let pass = 0; pass < 5; pass++) {
+      const uses = Array.from(rootSvg.querySelectorAll('use'));
+      if (uses.length === 0) break;
+      let replacedAny = false;
+      for (const useEl of uses) {
+        if (!useEl.parentNode) continue;
+        const href = useEl.getAttribute('href') || useEl.getAttribute('xlink:href');
+        if (!href || !href.startsWith('#')) continue;
+        const targetId = href.slice(1);
+        let target = null;
+        try {
+          const esc = typeof CSS !== 'undefined' && typeof CSS.escape === 'function' ? CSS.escape(targetId) : targetId.replace(/"/g, '\\"');
+          target = rootSvg.querySelector('#' + esc) || rootSvg.querySelector(`[id="${esc}"]`);
+        } catch (_) { }
+        if (!target) continue;
 
-      const g = doc.createElementNS('http://www.w3.org/2000/svg', 'g');
-      const x = parseFloat(useEl.getAttribute('x') || '0');
-      const y = parseFloat(useEl.getAttribute('y') || '0');
-      const extraTr = useEl.getAttribute('transform') || '';
-      const combinedTr = [x || y ? `translate(${x}, ${y})` : '', extraTr].filter(Boolean).join(' ');
-      if (combinedTr) g.setAttribute('transform', combinedTr);
+        const g = doc.createElementNS('http://www.w3.org/2000/svg', 'g');
+        for (const attr of copyAttrs) {
+          const val = useEl.getAttribute(attr);
+          if (val !== null && val !== '') g.setAttribute(attr, val);
+        }
 
-      const clone = target.cloneNode(true);
-      clone.removeAttribute('id');
-      g.appendChild(clone);
-      useEl.parentNode.replaceChild(g, useEl);
+        const x = parseFloat(useEl.getAttribute('x') || '0');
+        const y = parseFloat(useEl.getAttribute('y') || '0');
+        const extraTr = useEl.getAttribute('transform') || '';
+        const trParts = [];
+        if (extraTr) trParts.push(extraTr);
+        if (x || y) trParts.push(`translate(${x}, ${y})`);
+
+        if (target.tagName && target.tagName.toLowerCase() === 'symbol') {
+          const vbRaw = target.getAttribute('viewBox');
+          const useW = parseFloat(useEl.getAttribute('width') || '0');
+          const useH = parseFloat(useEl.getAttribute('height') || '0');
+          if (vbRaw && useW > 0 && useH > 0) {
+            const vb = vbRaw.trim().split(/[\s,]+/).map(Number);
+            if (vb.length === 4 && vb[2] > 0 && vb[3] > 0) {
+              const sx = useW / vb[2];
+              const sy = useH / vb[3];
+              trParts.push(`scale(${sx}, ${sy})`);
+              if (vb[0] || vb[1]) trParts.push(`translate(${-vb[0]}, ${-vb[1]})`);
+            }
+          }
+          for (const symChild of Array.from(target.children || [])) {
+            const c = symChild.cloneNode(true);
+            if (c.removeAttribute) c.removeAttribute('id');
+            g.appendChild(c);
+          }
+        } else {
+          const clone = target.cloneNode(true);
+          if (clone.removeAttribute) clone.removeAttribute('id');
+          g.appendChild(clone);
+        }
+
+        if (trParts.length > 0) g.setAttribute('transform', trParts.join(' '));
+        useEl.parentNode.replaceChild(g, useEl);
+        replacedAny = true;
+      }
+      if (!replacedAny) break;
     }
   }
 
-  function serializeSvgFragment(el, rootSvg, inheritedOpacity = 1) {
+  function serializeSvgFragment(el, rootSvg, inheritedOpacity = 1, rootRect = null) {
     const clone = el.cloneNode(true);
     clone.removeAttribute('clip-path');
     clone.querySelectorAll('[clip-path]').forEach(c => c.removeAttribute('clip-path'));
@@ -342,12 +380,16 @@
       }
     }
     try {
-      if (typeof rootSvg.getScreenCTM === 'function' && typeof el.getScreenCTM === 'function') {
-        const rootCtm = rootSvg.getScreenCTM();
+      if (typeof el.getScreenCTM === 'function') {
         const elCtm = el.getScreenCTM();
-        if (rootCtm && elCtm) {
-          const m = rootCtm.inverse().multiply(elCtm);
-          clone.setAttribute('transform', `matrix(${m.a} ${m.b} ${m.c} ${m.d} ${m.e} ${m.f})`);
+        if (elCtm && rootRect) {
+          clone.setAttribute('transform', `matrix(${elCtm.a} ${elCtm.b} ${elCtm.c} ${elCtm.d} ${elCtm.e - rootRect.left} ${elCtm.f - rootRect.top})`);
+        } else if (elCtm && typeof rootSvg.getScreenCTM === 'function') {
+          const rootCtm = rootSvg.getScreenCTM();
+          if (rootCtm) {
+            const m = rootCtm.inverse().multiply(elCtm);
+            clone.setAttribute('transform', `matrix(${m.a} ${m.b} ${m.c} ${m.d} ${m.e} ${m.f})`);
+          }
         }
       }
     } catch (_) { }
@@ -438,8 +480,43 @@
     return 1;
   }
 
+  function collectLeafTextSpans(node) {
+    const out = [];
+    for (const ch of Array.from(node.children || [])) {
+      const t = ch.tagName ? ch.tagName.toLowerCase() : '';
+      if (t === 'tspan' || t === 'textpath' || t === 'a') {
+        const innerSpans = Array.from(ch.children || []).filter(c => {
+          const ct = c.tagName ? c.tagName.toLowerCase() : '';
+          return ct === 'tspan' || ct === 'textpath' || ct === 'a';
+        });
+        if (innerSpans.length > 0) {
+          out.push(...collectLeafTextSpans(ch));
+        } else {
+          out.push(ch);
+        }
+      }
+    }
+    return out;
+  }
+
+  function parseSvgOffsetPx(raw, fontSize = 14) {
+    if (raw === null || raw === undefined || raw === '') return null;
+    const s = String(raw).trim();
+    const n = parseFloat(s);
+    if (!Number.isFinite(n)) return null;
+    if (s.endsWith('em')) return n * fontSize;
+    return n;
+  }
+
+  function mapTextAnchorToAlign(anchor) {
+    const a = String(anchor || '').toLowerCase();
+    if (a === 'middle' || a === 'center') return 'center';
+    if (a === 'end' || a === 'right') return 'right';
+    return undefined;
+  }
+
   function extractTextWithTspans(el, cs, rootSvg, assets, inheritedCtx) {
-    const tspans = Array.from(el.children).filter(c => c.tagName && c.tagName.toLowerCase() === 'tspan');
+    const tspans = collectLeafTextSpans(el);
     const baseFill = resolveFillPaint(el, cs, rootSvg, assets) || { type: 'solid', color: { value: '#FFFFFF' } };
     const baseFontSize = round(parseFloat(el.getAttribute('font-size') || cs.fontSize || '14'));
     const fwRaw = el.getAttribute('font-weight') || cs.fontWeight || '400';
@@ -447,6 +524,18 @@
     const baseFontFamily = (el.getAttribute('font-family') || cs.fontFamily || '')
       ? (el.getAttribute('font-family') || cs.fontFamily).split(',').map(s => s.trim().replace(/^["']|["']$/g, '')).filter(Boolean)
       : undefined;
+    const textAlign = mapTextAnchorToAlign(el.getAttribute('text-anchor') || cs.textAnchor);
+    const letterSpacingRaw = el.getAttribute('letter-spacing') || (cs.letterSpacing && cs.letterSpacing !== 'normal' ? cs.letterSpacing : '');
+    const letterSpacing = letterSpacingRaw ? round(parseFloat(letterSpacingRaw), 2) : 0;
+    const fontStyle = el.getAttribute('font-style') || cs.fontStyle;
+    const textDecoration = el.getAttribute('text-decoration') || cs.textDecoration;
+
+    const extraBaseStyle = {
+      ...(textAlign ? { textAlign } : {}),
+      ...(Number.isFinite(letterSpacing) && letterSpacing !== 0 ? { letterSpacing } : {}),
+      ...(fontStyle && fontStyle !== 'normal' ? { fontStyle } : {}),
+      ...(textDecoration && !String(textDecoration).startsWith('none') ? { textDecoration } : {})
+    };
 
     if (tspans.length === 0) {
       const content = (el.textContent || '').trim();
@@ -459,6 +548,7 @@
           fontSize: baseFontSize,
           fontWeight: baseFw,
           fontVariantNumeric: isNumeric ? 'tabular-nums' : 'normal',
+          ...extraBaseStyle,
           fill: baseFill
         }
       };
@@ -470,12 +560,12 @@
 
     for (let idx = 0; idx < tspans.length; idx++) {
       const ts = tspans[idx];
-      const tsCs = getComputedStyleSafe(ts);
+      const tsCs = getComputedStyleSafe(ts, rootSvg);
       let partText = ts.textContent || '';
       if (!partText) continue;
 
       const tsY = ts.getAttribute('y') !== null ? parseFloat(ts.getAttribute('y')) : null;
-      const tsDy = ts.getAttribute('dy') !== null ? parseFloat(ts.getAttribute('dy')) : 0;
+      const tsDy = parseSvgOffsetPx(ts.getAttribute('dy'), baseFontSize) || 0;
       const needsNewline = idx > 0 && ((tsY !== null && prevY !== null && tsY > prevY + 2) || tsDy > 2);
       if (tsY !== null) prevY = tsY;
       if (needsNewline) {
@@ -499,7 +589,7 @@
       if (tsFontStyle && tsFontStyle !== 'normal') styleOverride.fontStyle = tsFontStyle;
 
       const tsDeco = ts.getAttribute('text-decoration') || tsCs.textDecoration;
-      if (tsDeco && tsDeco !== 'none') styleOverride.textDecoration = tsDeco;
+      if (tsDeco && !String(tsDeco).startsWith('none')) styleOverride.textDecoration = tsDeco;
 
       spans.push({
         content: partText,
@@ -519,9 +609,73 @@
         fontSize: baseFontSize,
         fontWeight: baseFw,
         fontVariantNumeric: /^[\d:.,°%\s+-]+$/.test(trimmed) ? 'tabular-nums' : 'normal',
+        ...extraBaseStyle,
         fill: baseFill
       }
     };
+  }
+
+  function isPolygonRectLike(el, box) {
+    const rawPts = (el.getAttribute('points') || '').trim();
+    if (!rawPts || !box || box.width <= 0 || box.height <= 0) return false;
+    const nums = rawPts.split(/[\s,]+/).map(Number).filter(Number.isFinite);
+    if (nums.length < 8 || nums.length % 2 !== 0) return false;
+    const pts = [];
+    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    for (let i = 0; i < nums.length; i += 2) {
+      const x = nums[i], y = nums[i + 1];
+      pts.push({ x, y });
+      if (x < minX) minX = x;
+      if (y < minY) minY = y;
+      if (x > maxX) maxX = x;
+      if (y > maxY) maxY = y;
+    }
+    const pw = maxX - minX, ph = maxY - minY;
+    if (pw <= 0 || ph <= 0) return false;
+    let sum = 0;
+    for (let i = 0; i < pts.length; i++) {
+      const a = pts[i], b = pts[(i + 1) % pts.length];
+      sum += a.x * b.y - b.x * a.y;
+    }
+    return (0.5 * Math.abs(sum)) / (pw * ph) >= 0.85;
+  }
+
+  function extractExplicitTextMetadata(el) {
+    const dt = el.getAttribute && (el.getAttribute('data-text') || el.getAttribute('aria-label'));
+    if (dt && dt.trim()) return dt.trim();
+    const titleEl = Array.from(el.children || []).find(c => c.tagName && c.tagName.toLowerCase() === 'title');
+    if (titleEl && titleEl.textContent && titleEl.textContent.trim()) return titleEl.textContent.trim();
+    return null;
+  }
+
+  /** Detect multi-<path> outlined text <g> (e.g. Figma per-glyph exported text) without stealing overlapping vector icons */
+  function isOutlinedTextGroup(el, box, getBoxFn) {
+    if (!box || box.height < 8 || box.height > 56 || box.width < 12) return false;
+    if (el.getAttribute('clip-path')) return false;
+    const layerName = el.getAttribute('id') || el.getAttribute('data-name') || '';
+    if (layerName && (ICON_NAME_RE.test(layerName) || INTERACTIVE_OR_CONTAINER_RE.test(layerName))) return false;
+    const children = Array.from(el.children || []).filter(c => !IGNORE_TAGS.has((c.tagName || '').toLowerCase()));
+    if (children.length < 2 || children.length > 36) return false;
+    if (!children.every(c => (c.tagName || '').toLowerCase() === 'path')) return false;
+
+    const cBoxes = children.map(c => (getBoxFn ? getBoxFn(c) : box));
+    if (cBoxes.some(b => b.width < 1 || b.height < 4 || b.height > 54)) return false;
+
+    // Sort along X and ensure characters do not heavily overlap horizontally (unlike concentric multi-path icons)
+    const sorted = [...cBoxes].sort((a, b) => a.x - b.x);
+    let maxHorizOverlapRatio = 0;
+    for (let i = 1; i < sorted.length; i++) {
+      const prev = sorted[i - 1];
+      const cur = sorted[i];
+      const overlapX = Math.min(prev.x + prev.width, cur.x + cur.width) - Math.max(prev.x, cur.x);
+      const minW = Math.max(1, Math.min(prev.width, cur.width));
+      maxHorizOverlapRatio = Math.max(maxHorizOverlapRatio, overlapX / minW);
+    }
+    if (maxHorizOverlapRatio > 0.35) return false;
+
+    const sameBand = Math.max(...cBoxes.map(b => b.y + b.height)) - Math.min(...cBoxes.map(b => b.y)) <= 56;
+    const totalM = children.reduce((acc, c) => acc + ((c.getAttribute('d') || '').match(/[Mm]/g) || []).length, 0);
+    return sameBand && (totalM >= 3 || (children.length >= 2 && box.width >= box.height * 1.15));
   }
 
   function isCompactVectorGroup(el, box, layerName, getBoxFn) {
@@ -570,7 +724,7 @@
     const clipHints = [];
     const rawRegistry = {};
 
-    let textIdx = 1, iconIdx = 1, imgIdx = 1, boxIdx = 1, divIdx = 1;
+    let textIdx = 1, iconIdx = 1, imgIdx = 1, boxIdx = 1, divIdx = 1, paintOrder = 1;
 
     function getBBoxTransformed(el) {
       if (typeof el.getBBox !== 'function' || typeof el.getScreenCTM !== 'function') {
@@ -660,15 +814,71 @@
 
       if (tag === 'foreignobject') {
         const html = el.innerHTML || '';
+        const box = getBox(el);
         const m = html.match(/backdrop-filter:\s*([^;"']+)/i);
         if (m) {
           const parsed = parseCssFilterString(m[1]);
           if (parsed.length > 0) {
-            const box = getBox(el);
             const rawId = `#blur_${backdropEffects.length + 1}`;
             backdropEffects.push({ rawId, box, backdropFilters: parsed });
             recordRaw(rawId, el, box, { backdropFilters: parsed });
           }
+        }
+        // Extract visible HTML <img> or text inside <foreignObject> if present
+        const foImgs = Array.from(el.querySelectorAll('img'));
+        for (const imgEl of foImgs) {
+          const src = imgEl.getAttribute('src') || '';
+          if (!src) continue;
+          const imgBox = getBox(imgEl);
+          if (imgBox.width < 1 || imgBox.height < 1) continue;
+          const id = `img_${imgIdx++}`;
+          const assetId = `img_${shortHash(src.slice(0, 200) + src.length)}`;
+          if (!assets[assetId]) {
+            assets[assetId] = { id: assetId, kind: 'png', content: src, intrinsicSize: { width: imgBox.width, height: imgBox.height } };
+          }
+          recordRaw(id, imgEl, imgBox, { kind: 'foreign_image', assetId });
+          flatItems.push({
+            id,
+            type: 'Image',
+            boundingBox: imgBox,
+            media: { assetId, objectFit: 'cover' },
+            ...(inheritedCtx.clipBox ? { _clipBox: inheritedCtx.clipBox } : {}),
+            _paintOrder: paintOrder++,
+            _rawIds: [id],
+            _groupId: inheritedCtx.groupId,
+            unparsedEffects: []
+          });
+        }
+        const rawFoText = (el.textContent || '').replace(/\s+/g, ' ').trim();
+        if (rawFoText && box.width >= 2 && box.height >= 2) {
+          const leafEl = Array.from(el.querySelectorAll('*')).find(c => !c.children.length && (c.textContent || '').trim()) || el;
+          const leafCs = getComputedStyleSafe(leafEl, rootSvg);
+          const leafBox = getBox(leafEl);
+          const tBox = (leafBox.width > 0 && leafBox.height > 0) ? leafBox : box;
+          const id = `T${textIdx++}`;
+          const colorVal = normalizeColor(leafCs.color) || '#FFFFFF';
+          const fs = round(parseFloat(leafCs.fontSize || '14')) || 14;
+          const fw = parseInt(leafCs.fontWeight || '400', 10) || 400;
+          recordRaw(id, leafEl, tBox, { kind: 'foreign_text', content: rawFoText });
+          flatItems.push({
+            id,
+            type: 'Text',
+            needsOcr: false,
+            boundingBox: tBox,
+            text: {
+              content: rawFoText,
+              style: {
+                fontSize: fs,
+                fontWeight: fw,
+                fill: { type: 'solid', color: { value: colorVal } }
+              }
+            },
+            ...(inheritedCtx.clipBox ? { _clipBox: inheritedCtx.clipBox } : {}),
+            _paintOrder: paintOrder++,
+            _rawIds: [id],
+            _groupId: inheritedCtx.groupId,
+            unparsedEffects: []
+          });
         }
         return;
       }
@@ -680,7 +890,7 @@
       const rawBox = getRawBox(el);
       const layerName = el.getAttribute('id') || el.getAttribute('data-name') || undefined;
 
-      // 1. <g> container: check single outlined text <path> BEFORE compact vector group
+      // 1. <g> container: check single or multi-path outlined text <g> BEFORE compact vector group
       if (tag === 'g' || tag === 'svg') {
         if (tag === 'g' && !el.getAttribute('clip-path') && el.children.length === 1 && el.children[0].tagName.toLowerCase() === 'path') {
           const p = el.children[0];
@@ -699,19 +909,19 @@
               fill = applyOpacityToPaint(fill, pEffOp) || fill;
             }
             const estFs = estimateOutlinedFontSize(pBox, d);
-            const glyphXml = serializeSvgFragment(p, rootSvg, gEffOp);
-            const glyphAssetId = registerSvgAsset(assets, glyphXml, pRawBox, rootSvg);
+            const explicitText = extractExplicitTextMetadata(p) || extractExplicitTextMetadata(el);
+            const glyphXml = serializeSvgFragment(p, rootSvg, gEffOp, rootRect);
+            const glyphAssetId = explicitText ? undefined : registerSvgAsset(assets, glyphXml, pRawBox, rootSvg);
             recordRaw(id, p, pBox, { kind: 'outlined_text' });
             flatItems.push({
               id,
               name: layerName,
               type: 'Text',
-              needsOcr: true,
+              needsOcr: !explicitText,
               boundingBox: pBox,
               text: {
-                content: `[待回填文本 ${id}]`,
-                fallbackGlyphAssetId: glyphAssetId,
-                ocrConfidence: 0,
+                content: explicitText || `[待回填文本 ${id}]`,
+                ...(glyphAssetId ? { fallbackGlyphAssetId: glyphAssetId, ocrConfidence: 0 } : { ocrConfidence: 1 }),
                 style: {
                   fontSize: estFs,
                   fontWeight: estFs >= 17 ? 600 : 400,
@@ -719,6 +929,8 @@
                   fill
                 }
               },
+              ...(inheritedCtx.clipBox ? { _clipBox: inheritedCtx.clipBox } : {}),
+              _paintOrder: paintOrder++,
               _rawIds: [id],
               _groupId: inheritedCtx.groupId || layerName,
               unparsedEffects: []
@@ -727,15 +939,56 @@
           }
         }
 
+        if (tag === 'g' && isOutlinedTextGroup(el, box, getBox)) {
+          const id = `T${textIdx++}`;
+          const firstPath = Array.from(el.children).find(c => (c.tagName || '').toLowerCase() === 'path');
+          const pCs = getComputedStyleSafe(firstPath, rootSvg);
+          const gOwnOp = getElementOwnOpacity(el, cs);
+          const gEffOp = inheritedCtx.opacity * gOwnOp;
+          let fill = resolveFillPaint(firstPath, pCs, rootSvg, assets, box) || { type: 'solid', color: { value: '#FFFFFF' } };
+          if (gEffOp < 0.995) fill = applyOpacityToPaint(fill, gEffOp) || fill;
+          const allD = Array.from(el.children).map(c => c.getAttribute('d') || '').join(' ');
+          const estFs = estimateOutlinedFontSize(box, allD);
+          const explicitText = extractExplicitTextMetadata(el);
+          const glyphXml = serializeSvgFragment(el, rootSvg, gEffOp, rootRect);
+          const glyphAssetId = explicitText ? undefined : registerSvgAsset(assets, glyphXml, rawBox, rootSvg);
+          recordRaw(id, el, box, { kind: 'outlined_text_group' });
+          flatItems.push({
+            id,
+            name: layerName,
+            type: 'Text',
+            needsOcr: !explicitText,
+            boundingBox: box,
+            text: {
+              content: explicitText || `[待回填文本 ${id}]`,
+              ...(glyphAssetId ? { fallbackGlyphAssetId: glyphAssetId, ocrConfidence: 0 } : { ocrConfidence: 1 }),
+              style: {
+                fontSize: estFs,
+                fontWeight: estFs >= 17 ? 600 : 400,
+                lineHeight: { value: round(estFs * 1.3, 1), unit: 'px' },
+                fill
+              }
+            },
+            ...(inheritedCtx.clipBox ? { _clipBox: inheritedCtx.clipBox } : {}),
+            _paintOrder: paintOrder++,
+            _rawIds: [id],
+            _groupId: inheritedCtx.groupId || layerName,
+            unparsedEffects: []
+          });
+          return;
+        }
+
         if (tag === 'g' && isCompactVectorGroup(el, box, layerName, getBox)) {
           const id = `icon_${iconIdx++}`;
-          const xml = serializeSvgFragment(el, rootSvg, inheritedCtx.opacity);
+          const xml = serializeSvgFragment(el, rootSvg, inheritedCtx.opacity, rootRect);
           recordRaw(id, el, box, { kind: 'vector_group', groupId: inheritedCtx.groupId });
           flatItems.push({
             id,
             name: layerName,
             type: 'Vector',
             boundingBox: box,
+            ...(inheritedCtx.clipBox ? { _clipBox: inheritedCtx.clipBox } : {}),
+            _paintOrder: paintOrder++,
             _rawBox: rawBox,
             _xmlParts: [xml],
             _rawIds: [id],
@@ -813,6 +1066,8 @@
           needsOcr: false,
           boundingBox: box,
           text: textData,
+          ...(inheritedCtx.clipBox ? { _clipBox: inheritedCtx.clipBox } : {}),
+          _paintOrder: paintOrder++,
           _rawIds: [id],
           _groupId: inheritedCtx.groupId,
           unparsedEffects: []
@@ -842,6 +1097,8 @@
           boundingBox: box,
           style,
           media: { assetId, objectFit: 'cover' },
+          ...(inheritedCtx.clipBox ? { _clipBox: inheritedCtx.clipBox } : {}),
+          _paintOrder: paintOrder++,
           _rawIds: [id],
           _groupId: inheritedCtx.groupId,
           unparsedEffects
@@ -852,6 +1109,7 @@
       const { style, unparsedEffects } = extractFullStyle(el, cs, rootSvg, assets, { ...inheritedCtx, targetBox: box });
       const hasFill = Boolean(style && style.fills && style.fills.length > 0);
       const hasBorder = Boolean(style && style.border);
+      const d = tag === 'path' ? (el.getAttribute('d') || '') : '';
 
       // 4. <line> or thin stroke-only <path>/<rect> -> Divider
       if (
@@ -874,6 +1132,8 @@
           type: 'Divider',
           boundingBox: normBox,
           style: fill.length ? { fills: fill } : undefined,
+          ...(inheritedCtx.clipBox ? { _clipBox: inheritedCtx.clipBox } : {}),
+          _paintOrder: paintOrder++,
           _rawIds: [id],
           _groupId: inheritedCtx.groupId,
           unparsedEffects
@@ -881,16 +1141,17 @@
         return;
       }
 
-      // 5. Empty stroke shell (border only, large size) -> merge into matching Box
-      if (!hasFill && hasBorder && (box.width > 24 || box.height > 20)) {
+      // 5. Empty stroke shell (closed rect/circle/ellipse or rect-like path border only) -> merge into matching Box
+      const isClosedBorderShape = tag === 'rect' || tag === 'circle' || tag === 'ellipse' || (tag === 'path' && isRectLikePath(d, box));
+      if (!hasFill && hasBorder && isClosedBorderShape && (box.width > 24 || box.height > 20)) {
         const rawId = `#stroke_${borderShells.length + 1}`;
         const cr = parseCornerRadius(el, box);
-        borderShells.push({ rawId, box, border: style.border, borderRadius: cr, name: layerName });
+        borderShells.push({ rawId, box, border: style.border, borderRadius: cr, name: layerName, clipBox: inheritedCtx.clipBox, paintOrder: paintOrder++ });
         recordRaw(rawId, el, box, { kind: 'border_shell' });
         return;
       }
 
-      // 6. <circle> / <ellipse> -> Box with full borderRadius + aspectRatio (unless tiny decorative dot < 8px without name)
+      // 6. <circle> / <ellipse> -> Box with full borderRadius + aspectRatio
       if (tag === 'circle' || tag === 'ellipse') {
         if (hasFill || hasBorder) {
           const id = `circle_${boxIdx++}`;
@@ -905,6 +1166,7 @@
             style,
             ...(hasHeavyBlur ? { isDecoration: true } : {}),
             ...(inheritedCtx.clipBox ? { _clipBox: inheritedCtx.clipBox } : {}),
+            _paintOrder: paintOrder++,
             _rawIds: [id],
             _groupId: inheritedCtx.groupId,
             unparsedEffects
@@ -925,6 +1187,7 @@
           boundingBox: box,
           style,
           ...(inheritedCtx.clipBox ? { _clipBox: inheritedCtx.clipBox } : {}),
+          _paintOrder: paintOrder++,
           _rawIds: [id],
           _groupId: inheritedCtx.groupId,
           unparsedEffects
@@ -943,16 +1206,18 @@
             box,
             border: { align: 'inside', all: ringSide },
             borderRadius: cr,
-            name: layerName
+            name: layerName,
+            clipBox: inheritedCtx.clipBox,
+            paintOrder: paintOrder++
           });
           recordRaw(rawId, el, box, { kind: 'border_shell' });
           return;
         }
       }
 
-      // 8. Large filled rect-like <path> -> Box card
-      const d = el.getAttribute('d') || '';
-      if (tag === 'path' && box.width > 96 && box.height > 48 && hasFill && isRectLikePath(d, box)) {
+      // 8. Filled rect-like <path> or <polygon> -> Box card/button/pill
+      const isSmallRectPath = box.width >= 24 && box.height >= 16 && (style?.borderRadius || hasBorder || box.width > 96 || box.height > 48);
+      if (tag === 'path' && isSmallRectPath && hasFill && !isOutlinedTextPath(d, box) && isRectLikePath(d, box)) {
         const id = `card_${boxIdx++}`;
         recordRaw(id, el, box, { kind: 'path_card', groupId: inheritedCtx.groupId });
         flatItems.push({
@@ -962,6 +1227,25 @@
           boundingBox: box,
           style,
           ...(inheritedCtx.clipBox ? { _clipBox: inheritedCtx.clipBox } : {}),
+          _paintOrder: paintOrder++,
+          _rawIds: [id],
+          _groupId: inheritedCtx.groupId,
+          unparsedEffects
+        });
+        return;
+      }
+
+      if (tag === 'polygon' && (hasFill || hasBorder) && box.width >= 24 && box.height >= 16 && isPolygonRectLike(el, box)) {
+        const id = `card_${boxIdx++}`;
+        recordRaw(id, el, box, { kind: 'polygon_box', groupId: inheritedCtx.groupId });
+        flatItems.push({
+          id,
+          name: layerName,
+          type: 'Box',
+          boundingBox: box,
+          style,
+          ...(inheritedCtx.clipBox ? { _clipBox: inheritedCtx.clipBox } : {}),
+          _paintOrder: paintOrder++,
           _rawIds: [id],
           _groupId: inheritedCtx.groupId,
           unparsedEffects
@@ -974,19 +1258,19 @@
         const id = `T${textIdx++}`;
         const fill = (style && style.fills && style.fills[0]) || { type: 'solid', color: { value: '#FFFFFF' } };
         const estFs = estimateOutlinedFontSize(box, d);
-        const glyphXml = serializeSvgFragment(el, rootSvg, inheritedCtx.opacity);
-        const glyphAssetId = registerSvgAsset(assets, glyphXml, rawBox, rootSvg);
+        const explicitText = extractExplicitTextMetadata(el);
+        const glyphXml = serializeSvgFragment(el, rootSvg, inheritedCtx.opacity, rootRect);
+        const glyphAssetId = explicitText ? undefined : registerSvgAsset(assets, glyphXml, rawBox, rootSvg);
         recordRaw(id, el, box, { kind: 'outlined_text', groupId: inheritedCtx.groupId });
         flatItems.push({
           id,
           name: layerName,
           type: 'Text',
-          needsOcr: true,
+          needsOcr: !explicitText,
           boundingBox: box,
           text: {
-            content: `[待回填文本 ${id}]`,
-            fallbackGlyphAssetId: glyphAssetId,
-            ocrConfidence: 0,
+            content: explicitText || `[待回填文本 ${id}]`,
+            ...(glyphAssetId ? { fallbackGlyphAssetId: glyphAssetId, ocrConfidence: 0 } : { ocrConfidence: 1 }),
             style: {
               fontSize: estFs,
               fontWeight: estFs >= 17 ? 600 : 400,
@@ -994,6 +1278,8 @@
               fill
             }
           },
+          ...(inheritedCtx.clipBox ? { _clipBox: inheritedCtx.clipBox } : {}),
+          _paintOrder: paintOrder++,
           _rawIds: [id],
           _groupId: inheritedCtx.groupId,
           unparsedEffects
@@ -1012,8 +1298,9 @@
         boundingBox: box,
         ...(isLargeOrBlurredDeco ? { isDecoration: true } : {}),
         ...(inheritedCtx.clipBox ? { _clipBox: inheritedCtx.clipBox } : {}),
+        _paintOrder: paintOrder++,
         _rawBox: rawBox,
-        _xmlParts: [serializeSvgFragment(el, rootSvg, inheritedCtx.opacity)],
+        _xmlParts: [serializeSvgFragment(el, rootSvg, inheritedCtx.opacity, rootRect)],
         _rawIds: [id],
         _groupId: inheritedCtx.groupId,
         unparsedEffects
@@ -1067,6 +1354,8 @@
           type: 'Box',
           boundingBox: shell.box,
           style: { border: shell.border, ...(shell.borderRadius ? { borderRadius: shell.borderRadius } : {}) },
+          ...(shell.clipBox ? { _clipBox: shell.clipBox } : {}),
+          _paintOrder: shell.paintOrder || paintOrder++,
           _rawIds: [shell.rawId],
           unparsedEffects: []
         };
@@ -1085,11 +1374,28 @@
       }
     }
 
-    // Propagate clipsContent onto matching Box containers
+    // Propagate clipsContent onto matching Box containers, or synthesize a clipped Box if children share that clip without a surface rect
     for (const ch of clipHints) {
       const target = boxes.find(b => boxesMatch(b.boundingBox, ch.box, 4));
       if (target) {
         target.clipsContent = true;
+      } else {
+        const clippedKids = dedupedItems.filter(it => it._clipBox && boxesMatch(it._clipBox, ch.box, 4));
+        if (clippedKids.length >= 2) {
+          const id = `clip_box_${boxIdx++}`;
+          const synBox = {
+            id,
+            name: ch.layerName || undefined,
+            type: 'Box',
+            boundingBox: ch.box,
+            clipsContent: true,
+            _paintOrder: Math.min(...clippedKids.map(k => k._paintOrder || 999999)) - 0.5,
+            _rawIds: [id],
+            unparsedEffects: []
+          };
+          dedupedItems.push(synBox);
+          boxes.push(synBox);
+        }
       }
     }
 
@@ -1133,6 +1439,7 @@
           boundingBox: uBox,
           ...(a.isDecoration ? { isDecoration: true } : {}),
           ...(a._clipBox ? { _clipBox: a._clipBox } : {}),
+          _paintOrder: a._paintOrder,
           media: { assetId },
           _rawIds: group.flatMap(g => g._rawIds),
           _groupId: a._groupId,

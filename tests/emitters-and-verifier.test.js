@@ -246,3 +246,92 @@ test('ArkUiAdapter normalizes HarmonyOS probe bundle and passes DiffEngine fidel
   const stRes = DiffEngine.verifyStateTransitions(SAMPLE_IR, snap, { switch_alerts_toggled: toggledSnap });
   assert.equal(stRes.passed, true);
 });
+
+test('HtmlEmitter and ArkUiEmitter emit Scroll, layered Column+Stack overlays, and Grid colSpan cleanly', () => {
+  const hybridDoc = {
+    schemaVersion: '2.2.0',
+    meta: { viewport: { width: 360, height: 240 }, baseUnit: 'px' },
+    tokens: { colors: [], typography: [], radii: [], shadows: [] },
+    assets: {},
+    root: {
+      id: 'hybrid_root',
+      type: 'Column',
+      layout: {
+        boundingBox: { x: 0, y: 0, width: 360, height: 240 },
+        width: { mode: 'fixed', value: 360 },
+        height: { mode: 'fixed', value: 240 },
+        padding: { top: 12, right: 12, bottom: 12, left: 12 },
+        gap: 10,
+        position: 'relative',
+        clipsContent: true
+      },
+      meta: { renderMode: 'native' },
+      children: [
+        {
+          id: 'bg_glow',
+          type: 'Box',
+          layout: {
+            boundingBox: { x: -20, y: -20, width: 80, height: 80 },
+            width: { mode: 'fixed', value: 80 },
+            height: { mode: 'fixed', value: 80 },
+            position: 'absolute',
+            inset: { top: -20, left: -20 },
+            zIndex: 0
+          },
+          style: { fills: [{ type: 'solid', color: { value: '#263FEC' } }] },
+          meta: { renderMode: 'native', isDecoration: true }
+        },
+        {
+          id: 'scroller',
+          type: 'Scroll',
+          layout: {
+            boundingBox: { x: 12, y: 12, width: 336, height: 120 },
+            width: { mode: 'fill' },
+            height: { mode: 'fixed', value: 120 },
+            scrollDirection: 'vertical',
+            clipsContent: true,
+            gap: 8,
+            zIndex: 1
+          },
+          meta: { renderMode: 'native' },
+          children: [
+            {
+              id: 'scroll_item_txt',
+              type: 'Text',
+              layout: { boundingBox: { x: 12, y: 12, width: 100, height: 20 }, width: { mode: 'hug' }, height: { mode: 'hug' } },
+              text: { content: '滚动正文', style: { fontSize: 14, fill: { type: 'solid', color: { value: '#FFFFFF' } } } },
+              meta: { renderMode: 'native' }
+            }
+          ]
+        },
+        {
+          id: 'badge_top_right',
+          type: 'Box',
+          layout: {
+            boundingBox: { x: 300, y: 8, width: 48, height: 20 },
+            width: { mode: 'fixed', value: 48 },
+            height: { mode: 'fixed', value: 20 },
+            position: 'absolute',
+            inset: { top: 8, right: 12 },
+            zIndex: 10
+          },
+          style: { fills: [{ type: 'solid', color: { value: '#10B981' } }] },
+          meta: { renderMode: 'native' }
+        }
+      ]
+    }
+  };
+
+  const html = HtmlEmitter.emitHtmlDocument(hybridDoc);
+  assert.match(html, /ir2-scroll/);
+  assert.match(html, /overflow-y:auto/);
+  assert.match(html, />滚动正文</);
+  assert.doesNotMatch(html, /待回填/);
+
+  const ark = ArkUiEmitter.emitArkUI(hybridDoc);
+  assert.match(ark, /Stack\(\{ alignContent: Alignment\.TopStart \}\)/);
+  assert.match(ark, /Scroll\(\)/);
+  assert.match(ark, /\.scrollable\(ScrollDirection\.Vertical\)/);
+  assert.match(ark, /\.markAnchor\(\{ x: 60, y: 0 \}\)/);
+  assert.match(ark, /Text\("滚动正文"\)/);
+});

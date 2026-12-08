@@ -15,7 +15,8 @@ const CORE_SCRIPTS = [
 ];
 
 const { emitHtmlDocument } = require('../emitters/html-emitter');
-const { applyStressTestTexts } = require('../ir2-core/vlm-bridge');
+const { applyStressTestTexts, applyVlmPatch } = require('../ir2-core/vlm-bridge');
+const { recognizeGlyphCrops } = require('../ir2-core/local-ocr');
 const { validateIR2 } = require('../ir2-core/validator');
 const {
   verifyFidelity,
@@ -50,11 +51,21 @@ async function parseSvgAndCaptureGroundTruth(browser, svgXml, sourcePlatform = '
     await page.setContent(`<!DOCTYPE html><html><body style="margin:0;padding:0;background:#0B1120;"><div id="mount" style="display:inline-block;">${svgXml}</div></body></html>`);
     await injectIR2Runtime(page);
 
-    const irDoc = await page.evaluate((platform) => {
+    let irDoc = await page.evaluate((platform) => {
       const svgEl = document.querySelector('#mount svg');
       const l1 = window.IR2.L1Extractor.extractL1Scene(svgEl);
       return window.IR2.LayoutInfer.buildIR2Document(l1, { sourcePlatform: platform });
     }, sourcePlatform);
+
+    const crops = await page.evaluate(async (doc) => {
+      return await window.IR2.VlmBridge.renderOcrGlyphCrops(doc);
+    }, irDoc);
+    if (crops.length > 0) {
+      const ocrRes = await recognizeGlyphCrops(crops);
+      if (ocrRes.texts && Object.keys(ocrRes.texts).length > 0) {
+        irDoc = applyVlmPatch(irDoc, ocrRes.texts).doc;
+      }
+    }
 
     const svgLoc = page.locator('#mount svg');
     const groundTruthPng = await svgLoc.screenshot({ type: 'png' });

@@ -48,6 +48,7 @@
       ...(item.text ? { text: deepClone(item.text) } : {}),
       ...(item.media ? { media: deepClone(item.media) } : {}),
       ...(item._clipBox ? { _clipBox: item._clipBox } : {}),
+      ...(item._paintOrder !== undefined ? { _paintOrder: item._paintOrder } : {}),
       meta: {
         renderMode: item.type === 'Vector' ? 'svg_inline' : 'native',
         ...(item.needsOcr ? { needsOcr: true } : {}),
@@ -150,6 +151,21 @@
           ) {
             bestParent = cand;
             bestArea = candArea;
+          }
+        }
+        // Fallback for clipped scrollable items overflowing bottom/right of their clip container
+        if (bestParent === root && node._clipBox && !node.meta?.isDecoration) {
+          const clipHost = containers.find(
+            cand => cand !== node && cand !== root && boxesMatch(cand.layout.boundingBox, node._clipBox, 6)
+          );
+          if (clipHost) {
+            const cb = clipHost.layout.boundingBox;
+            const nb = node.layout.boundingBox;
+            const fitsXForVScroll = nb.x >= cb.x - 4 && nb.x + nb.width <= cb.x + cb.width + 6 && nb.y >= cb.y - 4;
+            const fitsYForHScroll = nb.y >= cb.y - 4 && nb.y + nb.height <= cb.y + cb.height + 6 && nb.x >= cb.x - 4;
+            if (fitsXForVScroll || fitsYForHScroll) {
+              bestParent = clipHost;
+            }
           }
         }
       }
@@ -534,7 +550,7 @@
     }
     tracks.push(cur);
 
-    if (tracks.length < 2 || tracks.length > 4) return null;
+    if (tracks.length < 2 || tracks.length > 8) return null;
 
     const trackMeta = [];
     for (const tr of tracks) {
@@ -549,12 +565,28 @@
     const colCount = tracks.length;
     const rawRows = runBands.map((_, rowIdx) => {
       const rowCells = Array.from({ length: colCount }, () => []);
+      const rowSpans = Array.from({ length: colCount }, () => 1);
+      const spannedSkip = new Set();
       for (const c of bandClusters[rowIdx]) {
-        const colIdx = trackMeta.findIndex(t => c.box.x >= t.minX - 4 && c.box.x + c.box.width <= t.maxX + 4);
-        if (colIdx === -1) return null;
-        rowCells[colIdx].push(...c.nodes);
+        const cStart = trackMeta.findIndex(t => Math.abs(c.box.x - t.minX) <= 24 || (c.box.x >= t.minX - 6 && c.box.x <= t.maxX + 6));
+        if (cStart === -1) return null;
+        let cEnd = cStart;
+        for (let tIdx = cStart; tIdx < colCount; tIdx++) {
+          if (c.box.x + c.box.width > trackMeta[tIdx].maxX + 8 && tIdx + 1 < colCount && c.box.x + c.box.width >= trackMeta[tIdx + 1].minX - 6) {
+            cEnd = tIdx + 1;
+          } else if (c.box.x + c.box.width <= trackMeta[tIdx].maxX + 12) {
+            cEnd = tIdx;
+            break;
+          }
+        }
+        if (c.box.x + c.box.width > trackMeta[cEnd].maxX + 12) return null;
+        if (rowCells[cStart].length > 0 || spannedSkip.has(cStart)) return null;
+        rowCells[cStart].push(...c.nodes);
+        const span = cEnd - cStart + 1;
+        rowSpans[cStart] = span;
+        for (let k = cStart + 1; k <= cEnd; k++) spannedSkip.add(k);
       }
-      return { cells: rowCells, box: unionBox(runBands[rowIdx].map(n => n.layout.boundingBox)) };
+      return { cells: rowCells, spans: rowSpans, spannedSkip, box: unionBox(runBands[rowIdx].map(n => n.layout.boundingBox)) };
     });
 
     if (rawRows.some(r => r === null)) return null;
@@ -591,30 +623,46 @@
       if (canMergeMetricRow) {
         const mergedCells = [];
         for (let c = 0; c < colCount; c++) {
+          if (curr.spannedSkip.has(c)) continue;
           const topNodes = curr.cells[c];
           const botNodes = next.cells[c];
           if (topNodes.length > 0 && botNodes.length > 0) {
-            mergedCells.push(buildCompositeMetricCell(topNodes, botNodes));
+            const cell = buildCompositeMetricCell(topNodes, botNodes);
+            if (curr.spans[c] > 1) cell.layout.colSpan = curr.spans[c];
+            mergedCells.push({ colIdx: c, span: curr.spans[c], node: cell });
           } else if (topNodes.length > 0) {
-            mergedCells.push(topNodes.length === 1 ? topNodes[0] : buildRowFromNodes(topNodes));
+            const cell = topNodes.length === 1 ? topNodes[0] : buildRowFromNodes(topNodes);
+            if (curr.spans[c] > 1) cell.layout.colSpan = curr.spans[c];
+            mergedCells.push({ colIdx: c, span: curr.spans[c], node: cell });
           } else {
-            mergedCells.push(null);
+            mergedCells.push({ colIdx: c, span: 1, node: null });
           }
         }
-        semanticRows.push({ cells: mergedCells, box: unionBox([curr.box, next.box]) });
+        semanticRows.push({ entries: mergedCells, box: unionBox([curr.box, next.box]) });
         r++;
       } else {
-        const rowCells = curr.cells.map(nodes => {
-          if (nodes.length === 0) return null;
-          return nodes.length === 1 ? nodes[0] : buildRowFromNodes(nodes);
-        });
-        semanticRows.push({ cells: rowCells, box: curr.box });
+        const entries = [];
+        for (let c = 0; c < colCount; c++) {
+          if (curr.spannedSkip.has(c)) continue;
+          const nodes = curr.cells[c];
+          if (nodes.length === 0) {
+            entries.push({ colIdx: c, span: 1, node: null });
+          } else {
+            const cell = nodes.length === 1 ? nodes[0] : buildRowFromNodes(nodes);
+            if (curr.spans[c] > 1) cell.layout.colSpan = curr.spans[c];
+            entries.push({ colIdx: c, span: curr.spans[c], node: cell });
+          }
+        }
+        semanticRows.push({ entries, box: curr.box });
       }
     }
 
     const gridBox = unionBox(runBands.flat().map(n => n.layout.boundingBox));
     const contentLeft = trackMeta[0].startX;
-    const contentWidth = Math.max(1, (parentBox.x + parentBox.width) - contentLeft - (contentLeft - parentBox.x));
+    const leftPad = Math.max(0, contentLeft - parentBox.x);
+    const actualRightPad = Math.max(0, (parentBox.x + parentBox.width) - (gridBox.x + gridBox.width));
+    const rightMarginEstimate = leftPad > 0 ? Math.min(leftPad, actualRightPad) : actualRightPad;
+    const contentWidth = Math.max(gridBox.width, (parentBox.x + parentBox.width) - contentLeft - rightMarginEstimate);
     const colGap = colCount >= 2 ? Math.min(16, Math.max(8, round(trackMeta[1].startX - trackMeta[0].maxX))) : 16;
     const availForTracks = Math.max(1, contentWidth - (colCount - 1) * colGap);
 
@@ -653,8 +701,9 @@
     const gridChildren = [];
     for (const row of semanticRows) {
       const rowExtraTop = row.extraTopMargin || 0;
-      for (let c = 0; c < colCount; c++) {
-        const cell = row.cells[c];
+      for (const entry of row.entries) {
+        const c = entry.colIdx;
+        const cell = entry.node;
         if (cell) {
           cell.layout.minWidth = { mode: 'fixed', value: 0 };
           if (cell.type === 'Box' && !cell.children?.length) {
@@ -776,7 +825,7 @@
     return { flow, overlays };
   }
 
-  function applyFloatingAnchor(overlay, pBox, zIdx) {
+  function applyFloatingAnchor(overlay, pBox, zIdx, minFlowOrder = 999999) {
     const ob = overlay.layout.boundingBox;
     if (overlay.meta?.isDecoration) {
       overlay.layout.position = 'absolute';
@@ -784,9 +833,13 @@
         top: round(ob.y - pBox.y),
         left: round(ob.x - pBox.x)
       };
-      overlay.layout.zIndex = overlay.type === 'Box' ? 0 : 1;
+      const order = overlay._paintOrder !== undefined ? overlay._paintOrder : 999999;
+      const isUnderlay = overlay.type === 'Box' || order < minFlowOrder;
+      overlay._isUnderlay = isUnderlay;
+      overlay.layout.zIndex = isUnderlay ? 0 : Math.max(10, zIdx);
       return;
     }
+    overlay._isUnderlay = false;
     const leftDist = round(ob.x - pBox.x);
     const rightDist = round((pBox.x + pBox.width) - (ob.x + ob.width));
     const topDist = round(ob.y - pBox.y);
@@ -801,7 +854,29 @@
 
     overlay.layout.position = 'absolute';
     overlay.layout.inset = inset;
-    overlay.layout.zIndex = zIdx;
+    overlay.layout.zIndex = Math.max(10, zIdx);
+  }
+
+  function assembleLayeredChildren(flowItems, overlays, pBox) {
+    if (!overlays || overlays.length === 0) return flowItems;
+    const flowOrders = flowItems
+      .map(n => n._paintOrder)
+      .filter(v => v !== undefined);
+    const minFlowOrder = flowOrders.length ? Math.min(...flowOrders) : 999999;
+
+    overlays.forEach((ov, idx) => applyFloatingAnchor(ov, pBox, 10 + idx, minFlowOrder));
+    const underlays = overlays.filter(o => o._isUnderlay);
+    const topOverlays = overlays.filter(o => !o._isUnderlay);
+
+    if (underlays.length > 0) {
+      for (const fl of flowItems) {
+        if (fl.layout.position !== 'absolute') {
+          fl.layout.position = fl.layout.position || 'relative';
+          if (fl.layout.zIndex === undefined) fl.layout.zIndex = 1;
+        }
+      }
+    }
+    return [...underlays, ...flowItems, ...topOverlays];
   }
 
   /** Detect Switch widget pattern */
@@ -912,8 +987,10 @@
       node.type = 'Row';
       node.layout.alignItems = 'center';
       node.layout.justifyContent = 'center';
-      if (child.layout.boundingBox.x - pBox.x > 6 && Math.abs((child.layout.boundingBox.x - pBox.x) - ((pBox.x + pBox.width) - (child.layout.boundingBox.x + child.layout.boundingBox.width))) > 6) {
-        node.layout.justifyContent = 'start';
+      const leftGap = child.layout.boundingBox.x - pBox.x;
+      const rightGap = (pBox.x + pBox.width) - (child.layout.boundingBox.x + child.layout.boundingBox.width);
+      if (Math.abs(leftGap - rightGap) > 6) {
+        node.layout.justifyContent = leftGap <= rightGap ? 'start' : 'end';
       }
       adaptPillOrButtonSizing(node);
       return node;
@@ -927,11 +1004,13 @@
       node.type = 'Row';
       node.layout.padding = computePaddingInsets(pBox, workChildren, pBorderW);
       node.layout.alignItems = 'center';
-      node.layout.justifyContent = 'start';
-      overlays.forEach((ov, idx) => applyFloatingAnchor(ov, pBox, 10 + idx));
+      const only = workChildren[0];
+      const leftGap = only.layout.boundingBox.x - pBox.x;
+      const rightGap = (pBox.x + pBox.width) - (only.layout.boundingBox.x + only.layout.boundingBox.width);
+      node.layout.justifyContent = Math.abs(leftGap - rightGap) <= 6 ? 'center' : (leftGap <= rightGap ? 'start' : 'end');
       if (overlays.length > 0) {
         node.layout.position = 'relative';
-        node.children = [...workChildren, ...overlays];
+        node.children = assembleLayeredChildren(workChildren, overlays, pBox);
       }
       return node;
     }
@@ -1031,11 +1110,20 @@
       node.layout.gap = applyHeterogeneousSpacing(finalItems, 'y');
       node.layout.alignItems = crossAlign;
 
-      overlays.forEach((ov, idx) => applyFloatingAnchor(ov, pBox, 10 + idx));
       if (overlays.length > 0) {
         node.layout.position = 'relative';
       }
-      node.children = [...finalItems, ...overlays];
+      node.children = assembleLayeredChildren(finalItems, overlays, pBox);
+
+      const flowOverflowsBottom = (workUnion.y + workUnion.height) > (pBox.y + pBox.height + 8);
+      if (flowOverflowsBottom && (node.layout.clipsContent || /scroll|list|feed/i.test(node.name || ''))) {
+        node.type = 'Scroll';
+        node.layout.scrollDirection = 'vertical';
+        node.layout.clipsContent = true;
+        node.layout.height = { mode: 'fixed', value: pBox.height };
+        delete node.layout.minHeight;
+        return node;
+      }
 
       const hasTextDescendant = finalItems.some(it => it.type === 'Text' || (it.children && it.children.some(c => c.type === 'Text')));
       if (!isRoot && (pBox.width >= 200 || hasTextDescendant) && node.layout.responsive?.policy !== 'proportional') {
@@ -1100,9 +1188,20 @@
       if (rowBuilt.layout.gap !== undefined) node.layout.gap = rowBuilt.layout.gap;
       if (!isRoot) node.layout.maxWidth = { mode: 'percent', value: 100 };
 
-      overlays.forEach((ov, idx) => applyFloatingAnchor(ov, pBox, 10 + idx));
       if (overlays.length > 0) node.layout.position = 'relative';
-      node.children = [...rowBuilt.children, ...overlays];
+      node.children = assembleLayeredChildren(rowBuilt.children, overlays, pBox);
+
+      const flowUnionX = unionBox(workChildren.map(c => c.layout.boundingBox));
+      const flowOverflowsRight = (flowUnionX.x + flowUnionX.width) > (pBox.x + pBox.width + 8);
+      if (flowOverflowsRight && (node.layout.clipsContent || /scroll|carousel|horizontal/i.test(node.name || ''))) {
+        node.type = 'Scroll';
+        node.layout.scrollDirection = 'horizontal';
+        node.layout.clipsContent = true;
+        node.layout.width = { mode: 'fixed', value: pBox.width };
+        delete node.layout.justifyContent;
+        return node;
+      }
+
       adaptPillOrButtonSizing(node);
       return node;
     }
@@ -1110,6 +1209,7 @@
     // 4. Both X and Y overlap -> Stack
     node.type = 'Stack';
     node.layout.position = 'relative';
+    node.children.sort((a, b) => (a._paintOrder || 0) - (b._paintOrder || 0));
     node.children.forEach((child, idx) => {
       child.layout.position = 'absolute';
       child.layout.inset = {
@@ -1125,6 +1225,8 @@
   /** Stage 4: Complexity guard + explicit text overflowPolicy */
   function postProcessIR(node, parentType = null) {
     delete node._clipBox;
+    delete node._paintOrder;
+    delete node._isUnderlay;
     const fillsCount = (node.style && node.style.fills) ? node.style.fills.length : 0;
     const hasUnparsed = Boolean(node.meta.unparsedEffects && node.meta.unparsedEffects.length > 0);
     const hasBlend = Boolean(node.style && node.style.mixBlendMode && node.style.mixBlendMode !== 'normal');

@@ -10,7 +10,7 @@
     root.IR2.VlmBridge = api;
   }
 })(typeof globalThis !== 'undefined' ? globalThis : window, function (Utils) {
-  const { deepClone } = Utils;
+  const { deepClone, round } = Utils;
 
   const KV_REGEX = /^([^:：]{1,12}[：:])\s*(.*)$/;
 
@@ -170,6 +170,10 @@
 
             delete node.meta.needsOcr;
             delete node.text.fallbackGlyphAssetId;
+            const origH = node.layout.boundingBox?.height || 0;
+            if (origH > 0 && typeof entry !== 'object') {
+              node.text.style.lineHeight = { value: round(Math.max(origH, origH + 1), 1), unit: 'px' };
+            }
             node.layout.width = { mode: 'hug' };
             node.layout.height = { mode: 'hug' };
             updatedCount++;
@@ -356,6 +360,9 @@
           node.layout.height = { mode: 'hug' };
         }
         node.text.content = mutateText(node, node.text.content);
+        if (node.text.style?.fontSize && node.text.style?.lineHeight?.unit === 'px' && node.text.style.lineHeight.value < node.text.style.fontSize * 1.2) {
+          node.text.style.lineHeight = { value: round(node.text.style.fontSize * 1.25, 1), unit: 'px' };
+        }
         delete node.text.spans;
       }
       if (node.children) node.children.forEach(walk);
@@ -421,11 +428,84 @@
     };
   }
 
+  /**
+   * Render high-contrast anchored PNG crops for each unhydrated outlined glyph node (browser-only Canvas).
+   * Using a known Chinese anchor ensures single short tokens (e.g. "P1") still trigger OCR line detection.
+   */
+  async function renderOcrGlyphCrops(irDoc) {
+    if (typeof document === 'undefined' || !irDoc?.root) return [];
+    const targets = [];
+    function collect(node) {
+      if (node.type === 'Text' && node.meta?.needsOcr && node.text?.fallbackGlyphAssetId) {
+        const asset = irDoc.assets?.[node.text.fallbackGlyphAssetId];
+        if (asset?.content) targets.push({ id: node.id, box: node.layout?.boundingBox || { width: 40, height: 16 }, svg: asset.content });
+      }
+      if (node.children) node.children.forEach(collect);
+    }
+    collect(irDoc.root);
+    if (targets.length === 0) return [];
+
+    const out = [];
+    for (const it of targets) {
+      const bh = Math.max(8, it.box.height || 16);
+      const bw = Math.max(8, it.box.width || 32);
+      const targetH = Math.max(44, Math.min(68, Math.round(bh * 3)));
+      const scale = targetH / bh;
+      const w = Math.max(12, Math.ceil(bw * scale));
+      const glyphX = 144;
+      const padRight = 36;
+      const padY = 24;
+
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.max(320, glyphX + w + padRight);
+      canvas.height = targetH + padY * 2;
+      const ctx = canvas.getContext('2d');
+      ctx.fillStyle = '#FFFFFF';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+      ctx.fillStyle = '#000000';
+      ctx.font = `600 ${Math.round(targetH * 0.85)}px "Microsoft YaHei", sans-serif`;
+      ctx.textBaseline = 'middle';
+      ctx.fillText('内容', 16, canvas.height / 2);
+
+      // Force opaque black ink for crisp OCR on light/semi-transparent glyphs
+      const monoSvg = it.svg
+        .replace(/fill="(?!none)[^"]*"/gi, 'fill="#000000"')
+        .replace(/fill-opacity="[^"]*"/gi, 'fill-opacity="1"')
+        .replace(/opacity="[^"]*"/gi, 'opacity="1"');
+
+      const blob = new Blob([monoSvg], { type: 'image/svg+xml;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      try {
+        await new Promise((resolve, reject) => {
+          const img = new Image();
+          img.onload = () => {
+            ctx.drawImage(img, glyphX, padY, w, targetH);
+            URL.revokeObjectURL(url);
+            resolve();
+          };
+          img.onerror = (err) => {
+            URL.revokeObjectURL(url);
+            reject(err);
+          };
+          img.src = url;
+        });
+        out.push({
+          id: it.id,
+          pngBase64: canvas.toDataURL('image/png'),
+          minWordX: glyphX - 14
+        });
+      } catch (_) { }
+    }
+    return out;
+  }
+
   return {
     exportPng,
     buildCompactManifest,
     buildVlmPrompt,
     applyVlmPatch,
+    renderOcrGlyphCrops,
     transformKeyValueFields,
     applyStressTestTexts,
     diffStatesFromIR

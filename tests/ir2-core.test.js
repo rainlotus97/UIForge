@@ -551,4 +551,110 @@ test('L1Extractor & LayoutInfer attach clipped overflowing ambient glow to host 
   assert.equal(glowIr.layout.position, 'absolute');
   assert.deepEqual(glowIr.layout.inset, { top: -75, left: -75 });
   assert.equal(glowIr.layout.zIndex, 0);
+  const titleIr = hostIr.children.find(c => c.type === 'Text');
+  assert.equal(titleIr.layout.zIndex, 1);
+  assert.ok(hostIr.children.indexOf(glowIr) < hostIr.children.indexOf(titleIr));
+});
+
+test('StyleParser resolves <linearGradient href="#base"> stop inheritance and currentColor', () => {
+  const stop1 = makeMockEl('stop', { offset: '0%', 'stop-color': '#38BDF8', 'stop-opacity': '1' });
+  const stop2 = makeMockEl('stop', { offset: '100%', 'stop-color': '#0284C7', 'stop-opacity': '0.8' });
+  const baseGrad = makeMockEl('linearGradient', { id: 'grad_base' }, [stop1, stop2]);
+  baseGrad.querySelectorAll = (sel) => (sel === 'stop' ? [stop1, stop2] : []);
+  const childGrad = makeMockEl('linearGradient', { id: 'grad_child', x1: '0', y1: '0', x2: '1', y2: '1', href: '#grad_base' });
+  childGrad.querySelectorAll = () => [];
+  const fakeRoot = {
+    querySelector(sel) {
+      if (sel.includes('grad_base')) return baseGrad;
+      if (sel.includes('grad_child')) return childGrad;
+      return null;
+    }
+  };
+  const rectEl = makeMockEl('rect', { fill: 'url(#grad_child)', stroke: 'currentColor', 'stroke-width': '2' });
+  const paint = StyleParser.resolveFillPaint(rectEl, { fill: 'url(#grad_child)', fillOpacity: '1' }, fakeRoot, {}, { x: 0, y: 0, width: 100, height: 40 });
+  assert.equal(paint.type, 'linearGradient');
+  assert.equal(paint.stops.length, 2);
+  assert.equal(paint.stops[0].color.value, '#38BDF8');
+
+  const border = StyleParser.resolveBorder(rectEl, { stroke: 'currentColor', strokeWidth: '2', color: '#F59E0B' }, fakeRoot, {});
+  assert.equal(border.all.paint.color.value, '#F59E0B');
+});
+
+test('LayoutInfer recognizes vertical Scroll container and preserves left-aligned single-child container', () => {
+  const scrollScene = {
+    viewport: { x: 0, y: 0, width: 320, height: 220 },
+    assets: {},
+    flatNodes: [
+      {
+        id: 'list_vp',
+        name: 'scroll_list',
+        type: 'Box',
+        clipsContent: true,
+        boundingBox: { x: 0, y: 0, width: 320, height: 220 },
+        style: { fills: [{ type: 'solid', color: { value: '#111827' } }] },
+        _paintOrder: 1
+      },
+      {
+        id: 'item_1',
+        type: 'Box',
+        boundingBox: { x: 16, y: 16, width: 288, height: 90 },
+        style: { fills: [{ type: 'solid', color: { value: '#1E293B' } }] },
+        _clipBox: { x: 0, y: 0, width: 320, height: 220 },
+        _paintOrder: 2
+      },
+      {
+        id: 'item_2',
+        type: 'Box',
+        boundingBox: { x: 16, y: 118, width: 288, height: 90 },
+        style: { fills: [{ type: 'solid', color: { value: '#1E293B' } }] },
+        _clipBox: { x: 0, y: 0, width: 320, height: 220 },
+        _paintOrder: 3
+      },
+      {
+        id: 'item_3',
+        type: 'Box',
+        boundingBox: { x: 16, y: 220, width: 288, height: 90 },
+        style: { fills: [{ type: 'solid', color: { value: '#1E293B' } }] },
+        _clipBox: { x: 0, y: 0, width: 320, height: 220 },
+        _paintOrder: 4
+      }
+    ]
+  };
+  const doc = LayoutInfer.buildIR2Document(scrollScene);
+  assert.equal(doc.root.type, 'Scroll');
+  assert.equal(doc.root.layout.scrollDirection, 'vertical');
+  assert.equal(doc.root.layout.height.value, 220);
+  assert.equal(doc.root.children.length, 3);
+
+  const leftTitleScene = {
+    viewport: { x: 0, y: 0, width: 360, height: 50 },
+    assets: {},
+    flatNodes: [
+      {
+        id: 'hdr_box',
+        type: 'Box',
+        boundingBox: { x: 0, y: 0, width: 360, height: 50 },
+        style: { fills: [{ type: 'solid', color: { value: '#1E293B' } }] },
+        _paintOrder: 1
+      },
+      {
+        id: 'T1',
+        type: 'Text',
+        boundingBox: { x: 4, y: 14, width: 80, height: 22 },
+        text: { content: '左对齐标题', style: { fontSize: 16, fill: { type: 'solid', color: { value: '#FFF' } } } },
+        _paintOrder: 2
+      }
+    ]
+  };
+  const titleDoc = LayoutInfer.buildIR2Document(leftTitleScene);
+  assert.equal(titleDoc.root.type, 'Row');
+  assert.equal(titleDoc.root.layout.justifyContent, 'start');
+});
+
+test('LocalOcr normalizes Windows CJK spacing, decimal middle dots, and sibling sequence context', () => {
+  const LocalOcr = require('../packages/ir2-core/local-ocr');
+  assert.equal(LocalOcr.cleanRecognizedText([{ words: [{ text: '剩', x: 150, w: 20 }, { text: '余', x: 175, w: 20 }, { text: '里', x: 200, w: 20 }, { text: '程', x: 225, w: 20 }] }], 120), '剩余里程');
+  assert.equal(LocalOcr.cleanRecognizedText([{ words: [{ text: '内容', x: 16, w: 60 }, { text: '84', x: 144, w: 30 }, { text: '·', x: 176, w: 6 }, { text: '5', x: 185, w: 14 }, { text: '％', x: 202, w: 20 }] }], 128), '84.5 %');
+  const ctx = LocalOcr.reconcileContextualTokens({ T1: 'PI', T2: 'P2', T3: '84.5 %', T4: '81 3 %' });
+  assert.deepEqual(ctx, { T1: 'P1', T2: 'P2', T3: '84.5 %', T4: '81.3 %' });
 });

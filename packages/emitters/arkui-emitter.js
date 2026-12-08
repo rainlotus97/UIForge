@@ -96,7 +96,8 @@
 
     lines.push('  build() {');
 
-    function emitModifiers(node, parentType, indent) {
+    function emitModifiers(node, parentType, indent, opts = {}) {
+      const { omitPadding = false, parentBox = null } = opts;
       const mods = [];
       const L = node.layout || {};
       const st = node.style || {};
@@ -125,32 +126,47 @@
         mods.push(`.constraintSize({ minHeight: ${round(L.minHeight.value)} })`);
       }
 
-      if (L.padding) {
+      if (!omitPadding && L.padding) {
         mods.push(`.padding({ top: ${L.padding.top}, right: ${L.padding.right}, bottom: ${L.padding.bottom}, left: ${L.padding.left} })`);
       }
       if (L.margin) {
         mods.push(`.margin({ top: ${L.margin.top || 0}, right: ${L.margin.right || 0}, bottom: ${L.margin.bottom || 0}, left: ${L.margin.left || 0} })`);
       }
 
-      // Background / LinearGradient
+      // Background / LinearGradient / RadialGradient
       if (Array.isArray(st.fills) && st.fills.length > 0) {
-        const topFill = st.fills[0];
-        const fillOp = topFill.opacity ?? 1;
-        if (topFill.type === 'solid') {
-          const c = normalizeColor(topFill.color.value, fillOp) || topFill.color.value;
+        const topFill = st.fills[st.fills.length - 1];
+        const baseFill = st.fills[0];
+        if (baseFill.type === 'solid') {
+          const fillOp = baseFill.opacity ?? 1;
+          const c = normalizeColor(baseFill.color.value, fillOp) || baseFill.color.value;
           mods.push(`.backgroundColor(${arkColor(c)})`);
-        } else if (topFill.type === 'linearGradient') {
+        }
+        if (topFill.type === 'linearGradient') {
+          const fillOp = topFill.opacity ?? 1;
           const colors = (topFill.stops || []).map(s => {
             const c = normalizeColor(s.color.value, fillOp) || s.color.value;
             return `[${arkColor(c)}, ${s.position}]`;
           }).join(', ');
           mods.push(`.linearGradient({ angle: ${topFill.angle || 0}, colors: [${colors}] })`);
+        } else if (topFill.type === 'radialGradient') {
+          const fillOp = topFill.opacity ?? 1;
+          const colors = (topFill.stops || []).map(s => {
+            const c = normalizeColor(s.color.value, fillOp) || s.color.value;
+            return `[${arkColor(c)}, ${s.position}]`;
+          }).join(', ');
+          const cxPct = `${Math.round((topFill.center?.x ?? 0.5) * 100)}%`;
+          const cyPct = `${Math.round((topFill.center?.y ?? 0.5) * 100)}%`;
+          const rad = round((topFill.radiusX ?? 0.5) * Math.max(L.boundingBox?.width || 100, L.boundingBox?.height || 100));
+          mods.push(`.radialGradient({ center: ['${cxPct}', '${cyPct}'], radius: ${rad}, colors: [${colors}] })`);
         }
       }
 
       if (st.border?.all) {
         const b = st.border.all;
-        const c = b.paint?.type === 'solid' ? arkColor(b.paint.color.value) : "'#334155'";
+        const c = b.paint?.type === 'solid'
+          ? arkColor(b.paint.color.value)
+          : arkColor(b.paint?.stops?.[0]?.color?.value || '#334155');
         mods.push(`.border({ width: ${b.width}, color: ${c} })`);
       }
 
@@ -188,10 +204,30 @@
       }
 
       if (L.position === 'absolute' && L.inset) {
+        const hasRightOnly = L.inset.right !== undefined && L.inset.left === undefined;
+        const hasBottomOnly = L.inset.bottom !== undefined && L.inset.top === undefined;
         const pos = {};
         if (L.inset.left !== undefined) pos.x = L.inset.left;
+        else if (hasRightOnly) pos.x = "'100%'";
         if (L.inset.top !== undefined) pos.y = L.inset.top;
-        mods.push(`.position(${JSON.stringify(pos)})`);
+        else if (hasBottomOnly) pos.y = "'100%'";
+
+        const xStr = typeof pos.x === 'string' && pos.x.startsWith("'") ? pos.x : (pos.x ?? 0);
+        const yStr = typeof pos.y === 'string' && pos.y.startsWith("'") ? pos.y : (pos.y ?? 0);
+        mods.push(`.position({ x: ${xStr}, y: ${yStr} })`);
+
+        if (hasRightOnly || hasBottomOnly) {
+          const nw = L.boundingBox?.width || 0;
+          const nh = L.boundingBox?.height || 0;
+          const ax = hasRightOnly ? round(nw + L.inset.right) : 0;
+          const ay = hasBottomOnly ? round(nh + L.inset.bottom) : 0;
+          mods.push(`.markAnchor({ x: ${ax}, y: ${ay} })`);
+        }
+        if (L.zIndex !== undefined) {
+          mods.push(`.zIndex(${L.zIndex})`);
+        }
+      } else if (L.zIndex !== undefined) {
+        mods.push(`.zIndex(${L.zIndex})`);
       }
 
       const trigState = stateByTrigger.get(node.id);
@@ -207,29 +243,28 @@
       }
     }
 
-    function emitNode(node, parentType, depth) {
+    function emitNode(node, parentType, depth, parentBox = null) {
       const indent = '  '.repeat(depth);
-      const L = node.layout || {};
       const targetState = stateByTarget.get(node.id);
 
       if (targetState && targetState.kind === 'collapsible') {
         const varName = safeVarName(targetState.id);
         lines.push(`${indent}if (!this.${varName}) {`);
-        emitInnerNode(node, parentType, depth + 1);
+        emitInnerNode(node, parentType, depth + 1, parentBox);
         lines.push(`${indent}}`);
         return;
       }
 
-      emitInnerNode(node, parentType, depth);
+      emitInnerNode(node, parentType, depth, parentBox);
     }
 
-    function emitInnerNode(node, parentType, depth) {
+    function emitInnerNode(node, parentType, depth, parentBox = null) {
       const indent = '  '.repeat(depth);
       const L = node.layout || {};
 
       if (node.type === 'Spacer') {
         lines.push(`${indent}Blank()`);
-        emitModifiers(node, parentType, indent);
+        emitModifiers(node, parentType, indent, { parentBox });
         return;
       }
 
@@ -238,7 +273,7 @@
         lines.push(`${indent}Divider()`);
         lines.push(`${indent}  .color(${arkColor(color)})`);
         lines.push(`${indent}  .strokeWidth(${Math.max(1, L.boundingBox?.height || 1)})`);
-        emitModifiers(node, parentType, indent);
+        emitModifiers(node, parentType, indent, { parentBox });
         return;
       }
 
@@ -248,19 +283,21 @@
         if (ts.fontSize) lines.push(`${indent}  .fontSize(${ts.fontSize})`);
         if (ts.fontWeight) lines.push(`${indent}  .fontWeight(${mapFontWeight(ts.fontWeight)})`);
         if (ts.fill?.type === 'solid') lines.push(`${indent}  .fontColor(${arkColor(ts.fill.color.value)})`);
+        if (ts.textAlign === 'center') lines.push(`${indent}  .textAlign(TextAlign.Center)`);
+        else if (ts.textAlign === 'right') lines.push(`${indent}  .textAlign(TextAlign.End)`);
         const ov = node.text.overflowPolicy;
         if (ov?.mode === 'ellipsis') {
           lines.push(`${indent}  .maxLines(${ov.maxLines || 1})`);
           lines.push(`${indent}  .textOverflow({ overflow: TextOverflow.Ellipsis })`);
         }
-        emitModifiers(node, parentType, indent);
+        emitModifiers(node, parentType, indent, { parentBox });
         return;
       }
 
       if (node.type === 'Image' || node.type === 'Vector') {
         lines.push(`${indent}Image($r('app.media.${node.media?.assetId || node.id}'))`);
         lines.push(`${indent}  .objectFit(ImageFit.Contain)`);
-        emitModifiers(node, parentType, indent);
+        emitModifiers(node, parentType, indent, { parentBox });
         return;
       }
 
@@ -275,54 +312,117 @@
           lines.push(`${indent}    });`);
           lines.push(`${indent}  })`);
         }
-        emitModifiers(node, parentType, indent);
+        emitModifiers(node, parentType, indent, { parentBox });
         return;
       }
 
-      if (node.type === 'Grid' && L.grid) {
-        lines.push(`${indent}Grid() {`);
-        for (const ch of node.children || []) {
-          lines.push(`${indent}  GridItem() {`);
-          emitNode(ch, 'Grid', depth + 2);
-          lines.push(`${indent}  }`);
+      if (node.type === 'Scroll') {
+        const isHoriz = L.scrollDirection === 'horizontal';
+        const innerTag = isHoriz ? 'Row' : 'Column';
+        lines.push(`${indent}Scroll() {`);
+        lines.push(`${indent}  ${innerTag}({ space: ${L.gap || 0} }) {`);
+        for (const ch of node.children || []) emitNode(ch, innerTag, depth + 2, L.boundingBox);
+        lines.push(`${indent}  }`);
+        if (L.padding) {
+          lines.push(`${indent}    .padding({ top: ${L.padding.top}, right: ${L.padding.right}, bottom: ${L.padding.bottom}, left: ${L.padding.left} })`);
+        }
+        if (L.alignItems) {
+          lines.push(`${indent}    .alignItems(${mapAlignItems(L.alignItems, isHoriz ? 'vertical' : 'horizontal')})`);
         }
         lines.push(`${indent}}`);
-        lines.push(`${indent}  .columnsTemplate('${L.grid.templateColumns.join(' ')}')`);
-        if (L.rowGap !== undefined) lines.push(`${indent}  .rowsGap(${L.rowGap})`);
-        if (L.columnGap !== undefined) lines.push(`${indent}  .columnsGap(${L.columnGap})`);
-        emitModifiers(node, parentType, indent);
+        lines.push(`${indent}  .scrollable(${isHoriz ? 'ScrollDirection.Horizontal' : 'ScrollDirection.Vertical'})`);
+        lines.push(`${indent}  .scrollBar(BarState.Auto)`);
+        emitModifiers(node, parentType, indent, { omitPadding: true, parentBox });
         return;
       }
 
-      if (node.type === 'Row') {
-        lines.push(`${indent}Row({ space: ${L.gap || 0} }) {`);
-        for (const ch of node.children || []) emitNode(ch, 'Row', depth + 1);
+      const children = node.children || [];
+      const absChildren = children.filter(c => c.layout?.position === 'absolute');
+      const flowChildren = children.filter(c => c.layout?.position !== 'absolute');
+      const firstFlowIdx = children.findIndex(c => c.layout?.position !== 'absolute');
+      const underlays = firstFlowIdx === -1 ? [] : children.slice(0, firstFlowIdx).filter(c => c.layout?.position === 'absolute');
+      const topOverlays = firstFlowIdx === -1 ? absChildren : children.slice(firstFlowIdx).filter(c => c.layout?.position === 'absolute');
+      const needsLayeredStack = absChildren.length > 0 && flowChildren.length > 0 && (node.type === 'Row' || node.type === 'Column' || node.type === 'Grid');
+
+      const emitFlowBody = (bodyIndent, bodyDepth, includeOuterMods, curFlowKids) => {
+        if (node.type === 'Grid' && L.grid) {
+          const colsCount = L.grid.templateColumns.length || 1;
+          let colCursor = 0;
+          lines.push(`${bodyIndent}Grid() {`);
+          for (const ch of curFlowKids) {
+            const span = ch.layout?.colSpan || 1;
+            const cStart = colCursor;
+            const cEnd = cStart + span - 1;
+            lines.push(`${bodyIndent}  GridItem() {`);
+            emitNode(ch, 'Grid', bodyDepth + 2, L.boundingBox);
+            lines.push(`${bodyIndent}  }`);
+            if (span > 1) {
+              lines.push(`${bodyIndent}    .columnStart(${cStart})`);
+              lines.push(`${bodyIndent}    .columnEnd(${cEnd})`);
+            }
+            colCursor = (colCursor + span) % colsCount;
+          }
+          lines.push(`${bodyIndent}}`);
+          lines.push(`${bodyIndent}  .columnsTemplate('${L.grid.templateColumns.join(' ')}')`);
+          if (L.rowGap !== undefined) lines.push(`${bodyIndent}  .rowsGap(${L.rowGap})`);
+          if (L.columnGap !== undefined) lines.push(`${bodyIndent}  .columnsGap(${L.columnGap})`);
+          if (includeOuterMods) {
+            emitModifiers(node, parentType, bodyIndent, { parentBox });
+          } else {
+            lines.push(`${bodyIndent}  .width('100%')`);
+            if (L.padding) lines.push(`${bodyIndent}  .padding({ top: ${L.padding.top}, right: ${L.padding.right}, bottom: ${L.padding.bottom}, left: ${L.padding.left} })`);
+          }
+          return;
+        }
+
+        if (node.type === 'Row') {
+          lines.push(`${bodyIndent}Row({ space: ${L.gap || 0} }) {`);
+          for (const ch of curFlowKids) emitNode(ch, 'Row', bodyDepth + 1, L.boundingBox);
+          lines.push(`${bodyIndent}}`);
+          if (L.alignItems) lines.push(`${bodyIndent}  .alignItems(${mapAlignItems(L.alignItems, 'vertical')})`);
+          if (L.justifyContent) lines.push(`${bodyIndent}  .justifyContent(${mapJustifyContent(L.justifyContent)})`);
+          if (includeOuterMods) {
+            emitModifiers(node, parentType, bodyIndent, { parentBox });
+          } else {
+            lines.push(`${bodyIndent}  .width('100%')`);
+            if (L.padding) lines.push(`${bodyIndent}  .padding({ top: ${L.padding.top}, right: ${L.padding.right}, bottom: ${L.padding.bottom}, left: ${L.padding.left} })`);
+          }
+          return;
+        }
+
+        // Column / Box flow
+        lines.push(`${bodyIndent}Column({ space: ${L.gap || 0} }) {`);
+        for (const ch of curFlowKids) emitNode(ch, 'Column', bodyDepth + 1, L.boundingBox);
+        lines.push(`${bodyIndent}}`);
+        if (L.alignItems) lines.push(`${bodyIndent}  .alignItems(${mapAlignItems(L.alignItems, 'horizontal')})`);
+        if (L.justifyContent) lines.push(`${bodyIndent}  .justifyContent(${mapJustifyContent(L.justifyContent)})`);
+        if (includeOuterMods) {
+          emitModifiers(node, parentType, bodyIndent, { parentBox });
+        } else {
+          lines.push(`${bodyIndent}  .width('100%')`);
+          if (L.padding) lines.push(`${bodyIndent}  .padding({ top: ${L.padding.top}, right: ${L.padding.right}, bottom: ${L.padding.bottom}, left: ${L.padding.left} })`);
+        }
+      };
+
+      if (needsLayeredStack) {
+        lines.push(`${indent}Stack({ alignContent: Alignment.TopStart }) {`);
+        for (const ch of underlays) emitNode(ch, 'Stack', depth + 1, L.boundingBox);
+        emitFlowBody(`${indent}  `, depth + 1, false, flowChildren);
+        for (const ch of topOverlays) emitNode(ch, 'Stack', depth + 1, L.boundingBox);
         lines.push(`${indent}}`);
-        if (L.alignItems) lines.push(`${indent}  .alignItems(${mapAlignItems(L.alignItems, 'vertical')})`);
-        if (L.justifyContent) lines.push(`${indent}  .justifyContent(${mapJustifyContent(L.justifyContent)})`);
-        emitModifiers(node, parentType, indent);
+        emitModifiers(node, parentType, indent, { omitPadding: true, parentBox });
         return;
       }
 
-      if (node.type === 'Stack') {
-        lines.push(`${indent}Stack() {`);
-        for (const ch of node.children || []) emitNode(ch, 'Stack', depth + 1);
+      if (node.type === 'Stack' || (absChildren.length > 0 && flowChildren.length === 0)) {
+        lines.push(`${indent}Stack({ alignContent: Alignment.TopStart }) {`);
+        for (const ch of children) emitNode(ch, 'Stack', depth + 1, L.boundingBox);
         lines.push(`${indent}}`);
-        emitModifiers(node, parentType, indent);
+        emitModifiers(node, parentType, indent, { parentBox });
         return;
       }
 
-      // Column / Box (when Box has relative overlays, wrap in Stack or Column)
-      const hasAbsoluteChild = (node.children || []).some(c => c.layout?.position === 'absolute');
-      const containerTag = hasAbsoluteChild ? 'Stack' : 'Column';
-      const ctorArg = containerTag === 'Column' ? `{ space: ${L.gap || 0} }` : '';
-      lines.push(`${indent}${containerTag}(${ctorArg}) {`);
-      for (const ch of node.children || []) emitNode(ch, containerTag, depth + 1);
-      lines.push(`${indent}}`);
-      if (containerTag === 'Column' && L.alignItems) {
-        lines.push(`${indent}  .alignItems(${mapAlignItems(L.alignItems, 'horizontal')})`);
-      }
-      emitModifiers(node, parentType, indent);
+      emitFlowBody(indent, depth, true, children);
     }
 
     emitNode(irDoc.root, null, 2);
