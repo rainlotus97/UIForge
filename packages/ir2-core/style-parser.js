@@ -393,18 +393,109 @@
       const by = lb ? lb.y : (box ? box.y : 0);
       const scaleX = lb && box && box.width > 0 ? box.width / lb.width : 1;
       const scaleY = lb && box && box.height > 0 ? box.height / lb.height : 1;
+      const bw = lb ? lb.width : (box ? box.width : 0);
+      const bh = lb ? lb.height : (box ? box.height : 0);
       const maxR = box && box.width > 0 && box.height > 0 ? Math.min(box.width, box.height) * 0.5 + 1 : 120;
-      // Match M x (y+r) [CA] ... or M (x+r) y [LH] ...
+
+      // Extract all anchor vertices along the path to detect sharp vs rounded corners independently
+      const vertices = [];
+      const cmdRe = /([MLHVCSQTAZ])([^MLHVCSQTAZ]*)/gi;
+      let cx = 0, cy = 0, sx = 0, sy = 0, cm;
+      while ((cm = cmdRe.exec(d)) !== null) {
+        const rawCmd = cm[1];
+        const cmd = rawCmd.toUpperCase();
+        const isRel = rawCmd !== cmd;
+        const nums = (cm[2].match(/-?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?/gi) || []).map(Number);
+        if (cmd === 'Z') {
+          cx = sx; cy = sy;
+          continue;
+        }
+        if (cmd === 'M') {
+          for (let i = 0; i + 1 < nums.length; i += 2) {
+            cx = isRel ? cx + nums[i] : nums[i];
+            cy = isRel ? cy + nums[i + 1] : nums[i + 1];
+            if (i === 0) { sx = cx; sy = cy; }
+            vertices.push({ x: cx, y: cy });
+          }
+        } else if (cmd === 'L' || cmd === 'T') {
+          for (let i = 0; i + 1 < nums.length; i += 2) {
+            cx = isRel ? cx + nums[i] : nums[i];
+            cy = isRel ? cy + nums[i + 1] : nums[i + 1];
+            vertices.push({ x: cx, y: cy });
+          }
+        } else if (cmd === 'H') {
+          for (const n of nums) {
+            cx = isRel ? cx + n : n;
+            vertices.push({ x: cx, y: cy });
+          }
+        } else if (cmd === 'V') {
+          for (const n of nums) {
+            cy = isRel ? cy + n : n;
+            vertices.push({ x: cx, y: cy });
+          }
+        } else if (cmd === 'C') {
+          for (let i = 0; i + 5 < nums.length; i += 6) {
+            cx = isRel ? cx + nums[i + 4] : nums[i + 4];
+            cy = isRel ? cy + nums[i + 5] : nums[i + 5];
+            vertices.push({ x: cx, y: cy });
+          }
+        } else if (cmd === 'S' || cmd === 'Q') {
+          for (let i = 0; i + 3 < nums.length; i += 4) {
+            cx = isRel ? cx + nums[i + 2] : nums[i + 2];
+            cy = isRel ? cy + nums[i + 3] : nums[i + 3];
+            vertices.push({ x: cx, y: cy });
+          }
+        } else if (cmd === 'A') {
+          for (let i = 0; i + 6 < nums.length; i += 7) {
+            cx = isRel ? cx + nums[i + 5] : nums[i + 5];
+            cy = isRel ? cy + nums[i + 6] : nums[i + 6];
+            vertices.push({ x: cx, y: cy });
+          }
+        }
+      }
+
+      if (vertices.length >= 4 && bw > 0 && bh > 0) {
+        const eps = 1.5;
+        const limitR = Math.min(120, maxR);
+        const inferCorner = (cornerX, cornerY, dxSign, dySign) => {
+          // If path visits the exact sharp corner vertex, radius is 0
+          if (vertices.some(v => Math.abs(v.x - cornerX) <= eps && Math.abs(v.y - cornerY) <= eps)) {
+            return 0;
+          }
+          const onVertEdge = vertices
+            .filter(v => Math.abs(v.x - cornerX) <= eps && (v.y - cornerY) * dySign > eps)
+            .map(v => Math.abs(v.y - cornerY) * scaleY)
+            .filter(r => r > 0 && r <= limitR);
+          const onHorizEdge = vertices
+            .filter(v => Math.abs(v.y - cornerY) <= eps && (v.x - cornerX) * dxSign > eps)
+            .map(v => Math.abs(v.x - cornerX) * scaleX)
+            .filter(r => r > 0 && r <= limitR);
+          if (onVertEdge.length > 0 && onHorizEdge.length > 0) {
+            return round(Math.min(Math.min(...onVertEdge), Math.min(...onHorizEdge)));
+          }
+          return 0;
+        };
+
+        const tl = inferCorner(bx, by, 1, 1);
+        const tr = inferCorner(bx + bw, by, -1, 1);
+        const br = inferCorner(bx + bw, by + bh, -1, -1);
+        const bl = inferCorner(bx, by + bh, 1, -1);
+        if (tl > 0 || tr > 0 || br > 0 || bl > 0) {
+          return { topLeft: tl, topRight: tr, bottomRight: br, bottomLeft: bl };
+        }
+      }
+
+      // Fallback for paths without getBBox/bounds
       const mStart = d.match(/^M\s*([-\d.]+)[\s,]+([-\d.]+)\s*([CLHA])/i);
       if (mStart) {
-        const sx = parseFloat(mStart[1]);
-        const sy = parseFloat(mStart[2]);
+        const sx0 = parseFloat(mStart[1]);
+        const sy0 = parseFloat(mStart[2]);
         const cmd = mStart[3].toUpperCase();
         let val = 0;
-        if ((cmd === 'C' || cmd === 'A') && Math.abs(sx - bx) <= 6) {
-          val = (sy - by) * scaleY;
-        } else if ((cmd === 'L' || cmd === 'H') && Math.abs(sy - by) <= 6) {
-          val = (sx - bx) * scaleX;
+        if ((cmd === 'C' || cmd === 'A') && Math.abs(sx0 - bx) <= 6) {
+          val = (sy0 - by) * scaleY;
+        } else if ((cmd === 'L' || cmd === 'H') && Math.abs(sy0 - by) <= 6) {
+          val = (sx0 - bx) * scaleX;
         }
         if (val > 0 && val <= Math.min(120, maxR)) {
           const r = round(val);

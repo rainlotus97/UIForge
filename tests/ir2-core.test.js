@@ -1067,4 +1067,12 @@ test('StyleParser parses blur-before-offset, feFlood, innerShadow, and ignores S
   const docOverflowSingle = LayoutInfer.buildIR2Document(sceneOverflowSingle);
   assert.equal(docOverflowSingle.root.children[0].type, 'Stack');
   assert.equal(docOverflowSingle.root.children[0].children[0].layout.inset.top, -6);
+
+  // 7) StyleParser parses per-corner radii on <path> (e.g. top-rounded 24, bottom-square 0)
+  const topRoundedPath = makeMockEl('path', {
+    d: 'M0 24 C0 10.745 10.745 0 24 0 H176 C189.255 0 200 10.745 200 24 V260 H0 V24 Z'
+  });
+  topRoundedPath.getBBox = () => ({ x: 0, y: 0, width: 200, height: 260 });
+  const crAsym = StyleParser.parseCornerRadius(topRoundedPath, { x: 0, y: 0, width: 200, height: 260 });
+  assert.deepEqual(crAsym, { topLeft: 24, topRight: 24, bottomRight: 0, bottomLeft: 0 });
 });
