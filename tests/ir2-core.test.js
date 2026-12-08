@@ -965,3 +965,50 @@ test('L1Extractor splits multi-scale outlined text groups (4.2 + nm), keeps tran
   );
   assert.ok(fitTight.fontSize >= 13 && fitTight.fontSize <= 15);
 });
+
+test('StyleParser parses blur-before-offset, feFlood, innerShadow, and ignores SourceAlpha hardAlpha; LayoutInfer preserves Row centering intent', () => {
+  // 1) Blur-before-offset + feFlood + SourceAlpha hardAlpha (alpha=127 must be ignored)
+  const filterDrop = makeMockEl('filter', { id: 'f_drop' }, [
+    makeMockEl('feFlood', { 'flood-opacity': '0', result: 'BackgroundImageFix' }),
+    makeMockEl('feColorMatrix', { in: 'SourceAlpha', type: 'matrix', values: '0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 127 0', result: 'hardAlpha' }),
+    makeMockEl('feGaussianBlur', { stdDeviation: '4' }),
+    makeMockEl('feOffset', { dy: '6' }),
+    makeMockEl('feFlood', { 'flood-color': '#0F172A', 'flood-opacity': '0.45' }),
+    makeMockEl('feBlend', { mode: 'normal', in2: 'BackgroundImageFix', result: 'effect1_dropShadow' })
+  ]);
+  const parsedDrop = StyleParser.parseSvgFilterDef(filterDrop);
+  assert.equal(parsedDrop.filters.length, 0);
+  assert.equal(parsedDrop.shadows.length, 1);
+  assert.equal(parsedDrop.shadows[0].type, 'drop');
+  assert.equal(parsedDrop.shadows[0].y, 6);
+  assert.equal(parsedDrop.shadows[0].blur, 8);
+  assert.match(parsedDrop.shadows[0].color.value, /rgba\(15,\s*23,\s*42,\s*0\.45\)|#0F172A/i);
+
+  // 2) Inner shadow detection via arithmetic composite
+  const filterInner = makeMockEl('filter', { id: 'f_inner' }, [
+    makeMockEl('feOffset', { dy: '2' }),
+    makeMockEl('feGaussianBlur', { stdDeviation: '3' }),
+    makeMockEl('feComposite', { in2: 'SourceAlpha', operator: 'arithmetic', k2: '-1', k3: '1' }),
+    makeMockEl('feColorMatrix', { type: 'matrix', values: '0 0 0 0 1 0 0 0 0 1 0 0 0 0 1 0 0 0 0.2 0' })
+  ]);
+  const parsedInner = StyleParser.parseSvgFilterDef(filterInner);
+  assert.equal(parsedInner.shadows.length, 1);
+  assert.equal(parsedInner.shadows[0].type, 'inner');
+  assert.equal(parsedInner.shadows[0].blur, 6);
+
+  // 3) Row centering intent preserved when sibling icon center differs by ~6px
+  const scene = {
+    viewport: { width: 320, height: 100 },
+    assets: { a_lamp: { kind: 'svg', content: '<svg/>' }, a_btn: { kind: 'svg', content: '<svg/>' } },
+    flatNodes: [
+      { id: 'card_bg', type: 'Box', name: 'Card', boundingBox: { x: 0, y: 0, width: 320, height: 100 }, style: { fills: [{ type: 'solid', color: { value: '#1E293B' } }] }, paintOrder: 0 },
+      { id: 'lamp', type: 'Vector', name: 'Lamp', boundingBox: { x: 16, y: 12, width: 70, height: 70 }, assetId: 'a_lamp', paintOrder: 1 },
+      { id: 'lbl', type: 'Text', name: 'Label', boundingBox: { x: 104, y: 40, width: 56, height: 22 }, text: { content: '艉灯', style: { fontSize: 16, fontWeight: 500, fill: { type: 'solid', color: { value: '#FFFFFF' } } } }, paintOrder: 2 },
+      { id: 'btn', type: 'Vector', name: 'PowerBtn', boundingBox: { x: 264, y: 32, width: 36, height: 36 }, assetId: 'a_btn', paintOrder: 3 }
+    ]
+  };
+  const doc = LayoutInfer.buildIR2Document(scene);
+  const root = doc.root;
+  assert.equal(root.type, 'Row');
+  assert.equal(root.layout.alignItems, 'center');
+});

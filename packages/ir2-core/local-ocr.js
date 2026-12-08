@@ -139,11 +139,64 @@ async function getPaddleOcr() {
       }
     }
 
+    function findInkBounds(imgRaw) {
+      const { data, width, height } = imgRaw;
+      let minX = width, minY = height, maxX = -1, maxY = -1;
+      for (let y = 0; y < height; y++) {
+        for (let x = 0; x < width; x++) {
+          const i = (y * width + x) * 4;
+          if (data[i] < 240 || data[i + 1] < 240 || data[i + 2] < 240) {
+            if (x < minX) minX = x;
+            if (x > maxX) maxX = x;
+            if (y < minY) minY = y;
+            if (y > maxY) maxY = y;
+          }
+        }
+      }
+      if (maxX < minX || maxY < minY) return null;
+      return { minX, minY, maxX, maxY };
+    }
+
+    function cropImageRaw(imgRaw, x0, y0, w, h) {
+      const out = new Uint8ClampedArray(w * h * 4);
+      for (let y = 0; y < h; y++) {
+        const srcOff = ((y0 + y) * imgRaw.width + x0) * 4;
+        const dstOff = y * w * 4;
+        out.set(imgRaw.data.subarray(srcOff, srcOff + w * 4), dstOff);
+      }
+      return new PureImageRaw({ data: out, width: w, height: h });
+    }
+
+    async function smartSplitIntoLineImages(outputImage, inputImage) {
+      const detected = await splitIntoLineImages(outputImage, inputImage);
+      // For single-line glyph crops (<= 96px tall) where DBNet confirmed 1 text line,
+      // expand the detected box to the full non-white ink bounds so edge CJK glyphs
+      // (e.g. "艉" in "艉灯", "舷" in "左舷灯") are never clipped by DBNet.
+      if (inputImage.height <= 96 && detected && detected.length === 1) {
+        const ink = findInkBounds(inputImage);
+        if (ink) {
+          const padX = 10;
+          const padY = 6;
+          const x0 = Math.max(0, ink.minX - padX);
+          const y0 = Math.max(0, ink.minY - padY);
+          const x1 = Math.min(inputImage.width, ink.maxX + 1 + padX);
+          const y1 = Math.min(inputImage.height, ink.maxY + 1 + padY);
+          const cw = Math.max(1, x1 - x0);
+          const ch = Math.max(1, y1 - y0);
+          return [{
+            image: cropImageRaw(inputImage, x0, y0, cw, ch),
+            box: [[x0, y0], [x1, y0], [x1, y1], [x0, y1]]
+          }];
+        }
+      }
+      return detected;
+    }
+
     registerBackend({
       FileUtils: NodeFileUtils,
       ImageRaw: PureImageRaw,
       InferenceSession: ort.InferenceSession,
-      splitIntoLineImages,
+      splitIntoLineImages: smartSplitIntoLineImages,
       defaultModels
     });
 

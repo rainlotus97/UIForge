@@ -329,7 +329,7 @@
     const tSpread = spread(tops);
     const bSpread = spread(bottoms);
 
-    if (cSpread <= 5) return 'center';
+    if (cSpread <= 8 && cSpread <= tSpread && cSpread <= bSpread) return 'center';
     if (tSpread <= 4 && tSpread < cSpread) return 'start';
     if (bSpread <= 4 && bSpread < cSpread) return 'end';
     return 'start';
@@ -470,12 +470,12 @@
     const isSpaceBetween = allowSplit && sorted.length === 2 && isEdgeToEdge && gaps[0] >= 16;
     let alignItems = inferRowCrossAlign(sorted);
 
-    // Coordinate conservation: if centering any child drifts its Y by > 3px, switch to 'start' + explicit margin.top
+    // Coordinate conservation: only discard 'center' intent if a child drifts vertically by > 8px
     if (alignItems === 'center') {
       const rowCenterY = rowBox.y + rowBox.height / 2;
       const drifts = sorted.some(ch => {
         const predY = rowCenterY - ch.layout.boundingBox.height / 2;
-        return Math.abs(predY - ch.layout.boundingBox.y) > 3;
+        return Math.abs(predY - ch.layout.boundingBox.y) > 8;
       });
       if (drifts) alignItems = 'start';
     }
@@ -1303,6 +1303,11 @@
       }
 
       node.type = 'Row';
+      if (rowBuilt.layout.alignItems === 'center' && pad && Math.abs((pad.top || 0) - (pad.bottom || 0)) <= 10) {
+        const symV = Math.min(pad.top || 0, pad.bottom || 0);
+        pad.top = symV;
+        pad.bottom = symV;
+      }
       node.layout.padding = pad;
       node.layout.alignItems = rowBuilt.layout.alignItems;
       if (rowBuilt.layout.justifyContent) node.layout.justifyContent = rowBuilt.layout.justifyContent;

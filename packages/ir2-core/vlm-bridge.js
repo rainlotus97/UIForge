@@ -676,6 +676,11 @@
       };
 
       const fitted = fitTextMetricsSync(measureFn, textStr, targetBox, densityProbeFn, svgDensity);
+      const fittedWidth = measureFn(fitted.fontSize, fitted.fontWeight, textStr).width || 0;
+      if (node.meta?.needsOcr && targetBox.width >= 40 && fittedWidth < targetBox.width * 0.56) {
+        delete enriched[id];
+        continue;
+      }
       enriched[id] = {
         ...(typeof entry === 'object' ? entry : { content: textStr }),
         fontSize: fitted.fontSize,

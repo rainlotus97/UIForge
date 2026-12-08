@@ -36,6 +36,8 @@
     const ratioLabel = (w && h) ? `${Math.round(w / g)}:${Math.round(h / g)}` : 'N/A';
     const scaleMode = options.scaleMode || 'proportional';
     const textPolicyOverride = options.textPolicy || 'auto';
+    const scalePct = options.scalePct || 100;
+    const absoluteMode = Boolean(options.absoluteMode);
 
     const texts = [];
     const containers = [];
@@ -75,6 +77,9 @@
           type: node.type,
           w: round(bb.width, 1),
           h: round(bb.height, 1),
+          alignItems: node.layout?.alignItems || null,
+          justifyContent: node.layout?.justifyContent || null,
+          hasShadow: Boolean(node.style?.shadows?.length),
           clipsContent: Boolean(node.layout?.clipsContent),
           gridCols: node.layout?.grid?.templateColumns?.join(' ') || null
         });
@@ -102,8 +107,9 @@
     lines.push('> 配套资产：`annotated-for-ocr.png`（带节点 ID 标注图）、`ground-truth.png`（纯净原图）、多端直出代码（HTML / ArkUI / SwiftUI / Compose）。');
     lines.push('');
     lines.push('## 1. 画布与比例尺契约');
-    lines.push(`- **设计基准尺寸**：\`${w} × ${h}\` px（宽高比约 \`${ratioLabel}\`）`);
+    lines.push(`- **设计基准尺寸**：\`${w} × ${h}\` px（宽高比约 \`${ratioLabel}\`，当前预览缩放 \`${scalePct}%\`）`);
     lines.push(`- **当前适配模式**：\`${scaleMode}\`${scaleMode === 'proportional' ? '（在 `[0.5x, 2.0x]` 区间按画布比例尺整体等比缩放，禁止局部换行错位）' : '（流体自适应重排，允许长文案折行与弹性伸缩）'}`);
+    lines.push(`- **定位模式**：\`${absoluteMode ? 'absolute (绝对锚点)' : 'flow (语义流式布局)'}\``);
     lines.push(`- **全局文字策略**：\`${textPolicyOverride}\``);
     lines.push('');
 
@@ -120,6 +126,9 @@
     for (const c of containers.slice(0, 30)) {
       const extras = [
         c.gridCols ? `columns=[${c.gridCols}]` : null,
+        c.alignItems ? `align=${c.alignItems}` : null,
+        c.justifyContent ? `justify=${c.justifyContent}` : null,
+        c.hasShadow ? 'shadow=true' : null,
         c.clipsContent ? 'clipsContent=true' : null
       ].filter(Boolean).join(', ');
       lines.push(`- \`${c.id}\` (**${c.type}**, ${c.w}×${c.h})${extras ? ` — ${extras}` : ''}`);

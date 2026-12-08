@@ -173,44 +173,39 @@
     });
   }
 
+  function currentEmitOptions(doc) {
+    const scalePct = Number(els.rngScale.value) / 100;
+    const vpW = Math.round((doc?.meta?.viewport?.width || 0) * scalePct);
+    return {
+      viewportWidth: vpW,
+      scalePct: Number(els.rngScale.value),
+      scaleMode: els.selScaleMode?.value || 'proportional',
+      textPolicy: els.selTextPolicy?.value || 'auto',
+      absoluteMode: Boolean(els.chkAbsoluteMode?.checked),
+      activeStates: state.activeStates
+    };
+  }
+
   function formatOutputForView(doc) {
     if (!doc) return '';
+    const emitOpts = currentEmitOptions(doc);
     if (state.activeJsonTab === 'manifest') {
       return JSON.stringify(buildCompactManifest(doc), null, 2);
     }
     if (state.activeJsonTab === 'html') {
-      const scalePct = Number(els.rngScale.value) / 100;
-      const vpW = Math.round(doc.meta.viewport.width * scalePct);
-      return emitHtmlDocument(doc, {
-        viewportWidth: vpW,
-        scaleMode: els.selScaleMode?.value || 'fluid',
-        activeStates: state.activeStates,
-        absoluteMode: els.chkAbsoluteMode.checked
-      });
+      return emitHtmlDocument(doc, emitOpts);
     }
     if (state.activeJsonTab === 'arkui') {
-      const scalePct = Number(els.rngScale.value) / 100;
-      const vpW = Math.round(doc.meta.viewport.width * scalePct);
-      return emitArkUI(doc, {
-        viewportWidth: vpW,
-        scaleMode: els.selScaleMode?.value || 'fluid'
-      });
+      return emitArkUI(doc, emitOpts);
     }
     if (state.activeJsonTab === 'swiftui') {
-      return emitSwiftUI(doc, {
-        scaleMode: els.selScaleMode?.value || 'fluid'
-      });
+      return emitSwiftUI(doc, emitOpts);
     }
     if (state.activeJsonTab === 'compose') {
-      return emitCompose(doc, {
-        scaleMode: els.selScaleMode?.value || 'fluid'
-      });
+      return emitCompose(doc, emitOpts);
     }
     if (state.activeJsonTab === 'handoff') {
-      return emitAgentHandoff(doc, {
-        scaleMode: els.selScaleMode?.value || 'fluid',
-        textPolicy: els.selTextPolicy?.value || 'auto'
-      });
+      return emitAgentHandoff(doc, emitOpts);
     }
 
     const copy = deepClone(doc);
@@ -438,10 +433,7 @@
 
   document.getElementById('btnExportHandoff').onclick = () => {
     if (!state.irDoc || !state.l1Scene) return;
-    const md = emitAgentHandoff(state.irDoc, {
-      scaleMode: els.selScaleMode?.value || 'proportional',
-      textPolicy: els.selTextPolicy?.value || 'auto'
-    });
+    const md = emitAgentHandoff(state.irDoc, currentEmitOptions(state.irDoc));
     const blob = new Blob([md], { type: 'text/markdown;charset=utf-8' });
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob);

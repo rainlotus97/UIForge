@@ -416,19 +416,50 @@
     return undefined;
   }
 
-  /** Parse SVG <filter> */
+  /** Parse SVG <filter> (supports Figma, MasterGo, Illustrator, Sketch & Inkscape drop/inner shadows + blurs) */
   function parseSvgFilterDef(filterEl) {
     const shadows = [];
     const filters = [];
     const unparsedEffects = [];
 
     const children = Array.from(filterEl.children);
+    const hasShadowSignal = children.some(c => {
+      const tag = c.tagName.toLowerCase();
+      return tag === 'fedropshadow' || tag === 'feoffset' || tag === 'fecolormatrix' || tag === 'fecomposite';
+    });
+
     let pendingOffset = null;
     let pendingBlur = null;
+    let pendingSpread = 0;
     let pendingColor = 'rgba(0, 0, 0, 0.25)';
+    let pendingInner = false;
+    let hasPassData = false;
+
+    const flushPass = () => {
+      if (!hasPassData) return;
+      if (pendingOffset !== null || pendingBlur !== null) {
+        shadows.push({
+          type: pendingInner ? 'inner' : 'drop',
+          x: pendingOffset ? pendingOffset.x : 0,
+          y: pendingOffset ? pendingOffset.y : 0,
+          blur: pendingBlur !== null ? pendingBlur : 0,
+          spread: pendingSpread,
+          color: { value: pendingColor }
+        });
+      }
+      pendingOffset = null;
+      pendingBlur = null;
+      pendingSpread = 0;
+      pendingColor = 'rgba(0, 0, 0, 0.25)';
+      pendingInner = false;
+      hasPassData = false;
+    };
 
     for (const child of children) {
       const t = child.tagName.toLowerCase();
+      const resAttr = (child.getAttribute('result') || '').toLowerCase();
+      if (resAttr.includes('innershadow')) pendingInner = true;
+
       if (t === 'fedropshadow') {
         const dx = parseFloat(child.getAttribute('dx') || '0');
         const dy = parseFloat(child.getAttribute('dy') || '0');
@@ -444,43 +475,68 @@
           color: { value: normalizeColor(fc, fo) || 'rgba(0, 0, 0, 0.25)' }
         });
       } else if (t === 'feoffset') {
+        if (pendingOffset !== null && pendingBlur !== null) {
+          flushPass();
+        }
         pendingOffset = {
           x: round(parseFloat(child.getAttribute('dx') || '0')),
           y: round(parseFloat(child.getAttribute('dy') || '0'))
         };
+        hasPassData = true;
       } else if (t === 'fegaussianblur') {
         const std = parseFloat(child.getAttribute('stdDeviation') || '0');
-        if (pendingOffset) {
+        if (hasShadowSignal) {
           pendingBlur = round(std * 2);
+          hasPassData = true;
         } else if (std > 0) {
           filters.push({ type: 'blur', radius: round(std, 1) });
         }
-      } else if (t === 'fecolormatrix') {
-        const vals = (child.getAttribute('values') || '').trim().split(/[\s,]+/).map(Number);
-        if (vals.length === 20) {
-          const r = Math.round((vals[4] || 0) * 255);
-          const g = Math.round((vals[9] || 0) * 255);
-          const b = Math.round((vals[14] || 0) * 255);
-          const a = vals[18] || 0.25;
-          pendingColor = normalizeColor(`rgba(${r},${g},${b},${a})`) || pendingColor;
+      } else if (t === 'feflood') {
+        const fo = parseFloat(child.getAttribute('flood-opacity') ?? '1');
+        const fc = child.getAttribute('flood-color');
+        if (fc && fo > 0.005) {
+          pendingColor = normalizeColor(fc, fo) || pendingColor;
+          hasPassData = true;
         }
-      } else if (t === 'feblend' || t === 'feflood' || t === 'fecomposite' || t === 'femerge' || t === 'femergenode') {
+      } else if (t === 'femorphology') {
+        const op = (child.getAttribute('operator') || '').toLowerCase();
+        const rad = parseFloat(child.getAttribute('radius') || '0');
+        if (Number.isFinite(rad) && rad > 0) {
+          pendingSpread = op === 'erode' ? -round(rad) : round(rad);
+          hasPassData = true;
+        }
+      } else if (t === 'fecolormatrix') {
+        const inAttr = (child.getAttribute('in') || '').toLowerCase();
+        const vals = (child.getAttribute('values') || '').trim().split(/[\s,]+/).map(Number);
+        if (inAttr === 'sourcealpha' && (pendingOffset !== null || pendingBlur !== null)) {
+          flushPass();
+        }
+        if (vals.length === 20 && inAttr !== 'sourcealpha' && vals[18] <= 1.005) {
+          const r = Math.round(Math.max(0, Math.min(255, (vals[4] || 0) * 255)));
+          const g = Math.round(Math.max(0, Math.min(255, (vals[9] || 0) * 255)));
+          const b = Math.round(Math.max(0, Math.min(255, (vals[14] || 0) * 255)));
+          const a = Math.max(0, Math.min(1, Number.isFinite(vals[18]) ? vals[18] : 0.25));
+          pendingColor = normalizeColor(`rgba(${r},${g},${b},${a})`) || pendingColor;
+          hasPassData = true;
+        }
+      } else if (t === 'fecomposite') {
+        const op = (child.getAttribute('operator') || '').toLowerCase();
+        const in2 = (child.getAttribute('in2') || '').toLowerCase();
+        if (op === 'arithmetic' && in2 === 'sourcealpha') {
+          pendingInner = true;
+        }
+      } else if (t === 'feblend') {
+        if (resAttr.includes('shadow') && (pendingOffset !== null || pendingBlur !== null)) {
+          flushPass();
+        }
+      } else if (t === 'femerge' || t === 'femergenode') {
         // helper compositing primitives
       } else {
         unparsedEffects.push(`svgFilter:${t}`);
       }
     }
 
-    if (pendingOffset && pendingBlur !== null) {
-      shadows.push({
-        type: 'drop',
-        x: pendingOffset.x,
-        y: pendingOffset.y,
-        blur: pendingBlur,
-        spread: 0,
-        color: { value: pendingColor }
-      });
-    }
+    flushPass();
 
     return { shadows, filters, unparsedEffects };
   }
