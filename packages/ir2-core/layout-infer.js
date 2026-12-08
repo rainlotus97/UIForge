@@ -262,8 +262,8 @@
     const bottom = Math.max(0, round((parentBox.y + parentBox.height) - (u.y + u.height)) - bw);
     const left = Math.max(0, round(u.x - parentBox.x) - bw);
     // Spatial conservation: for left-aligned containers where content leaves trailing whitespace,
-    // clamp inflated right padding to left inset so cross-OS text never falsely wraps or clips.
-    if (left > 0 && right > left * 1.5 && u.width <= parentBox.width * 0.78) {
+    // clamp inflated right padding to left inset so cross-OS text/columns never falsely clip or squeeze.
+    if (left > 0 && right > left * 1.5 && u.width <= parentBox.width * 0.90) {
       right = left;
     }
     if (top === 0 && right === 0 && bottom === 0 && left === 0) return undefined;
@@ -504,20 +504,71 @@
       });
     }
 
-    // Equal-card Row spanning edge-to-edge (e.g. 3-column KPI cards) -> flex fill(weight:1)
-    if (isEdgeToEdge && sorted.length >= 2 && sorted.every(n => n.type === 'Column' || n.type === 'Box')) {
-      for (const card of sorted) {
+      // Equal-card Row spanning edge-to-edge (with or without vertical Dividers) -> flex fill(weight:1)
+    const dividerNodes = sorted.filter(n => n.type === 'Divider');
+    const contentNodes = sorted.filter(n => n.type !== 'Divider');
+    const isDividedEqualRow = dividerNodes.length >= 1 &&
+      dividerNodes.length === contentNodes.length - 1 &&
+      contentNodes.length >= 2 &&
+      contentNodes.every(n => n.type === 'Column' || n.type === 'Box') &&
+      (parentWidth <= 0 || rowBox.width >= parentWidth * 0.68);
+
+    if ((isEdgeToEdge && sorted.length >= 2 && sorted.every(n => n.type === 'Column' || n.type === 'Box')) || isDividedEqualRow) {
+      for (const card of contentNodes) {
         card.layout.width = { mode: 'fill', weight: 1 };
         card.layout.minWidth = { mode: 'fixed', value: 0 };
         card.layout.flexShrink = 1;
       }
+      if (isDividedEqualRow) {
+        const slotWidths = [];
+        for (let idx = 0; idx < sorted.length; idx++) {
+          const cur = sorted[idx];
+          if (cur.type === 'Divider') {
+            cur.layout.flexShrink = 0;
+            const next = sorted[idx + 1];
+            if (next) {
+              const rGap = Math.max(0, round(next.layout.boundingBox.x - (cur.layout.boundingBox.x + cur.layout.boundingBox.width)));
+              if (rGap > 0) {
+                cur.layout.margin = { ...(cur.layout.margin || { top: 0, right: 0, bottom: 0, left: 0 }), right: rGap };
+              }
+            }
+          } else {
+            const nextDiv = sorted[idx + 1];
+            const prevDiv = sorted[idx - 1];
+            const slotStart = prevDiv ? nextStartX(prevDiv, cur) : cur.layout.boundingBox.x;
+            const slotEnd = nextDiv ? nextDiv.layout.boundingBox.x : Math.max(cur.layout.boundingBox.x + cur.layout.boundingBox.width, rowBox.x + rowBox.width);
+            slotWidths.push(Math.max(1, round(slotEnd - slotStart)));
+          }
+        }
+        function nextStartX(div, cur) {
+          return cur.layout.boundingBox.x;
+        }
+        const minSlot = Math.max(1, Math.min(...slotWidths));
+        const allNearEqual = slotWidths.every(w => Math.abs(w - minSlot) <= 4);
+        contentNodes.forEach((card, ci) => {
+          card.layout.width = {
+            mode: 'fill',
+            weight: allNearEqual ? 1 : round(slotWidths[ci] / minSlot, 2)
+          };
+        });
+        const eqRow = makeVirtualContainer(`row_${virtualCounter++}`, 'Row', sorted, {
+          width: { mode: 'fill' },
+          maxWidth: { mode: 'percent', value: 100 },
+          alignItems,
+          gap: 0
+        });
+        eqRow._isEqualColRow = true;
+        return eqRow;
+      }
       const gap = applyHeterogeneousSpacing(sorted, 'x');
-      return makeVirtualContainer(`row_${virtualCounter++}`, 'Row', sorted, {
+      const eqRow = makeVirtualContainer(`row_${virtualCounter++}`, 'Row', sorted, {
         width: { mode: 'fill' },
         maxWidth: { mode: 'percent', value: 100 },
         alignItems,
         gap
       });
+      eqRow._isEqualColRow = true;
+      return eqRow;
     }
 
     const gap = applyHeterogeneousSpacing(sorted, 'x');
@@ -1042,6 +1093,21 @@
         return true;
       }
 
+      const fillChildren = flowChildren.filter(c => c.layout.width?.mode === 'fill');
+      let availFlexW = innerW - gap * Math.max(0, flowChildren.length - 1);
+      let totalWeight = 0;
+      for (const ch of flowChildren) {
+        const mL = ch.layout.margin?.left || 0;
+        const mR = ch.layout.margin?.right || 0;
+        availFlexW -= (mL + mR);
+        if (ch.layout.width?.mode === 'fill') {
+          totalWeight += (ch.layout.width.weight || 1);
+        } else {
+          availFlexW -= ch.layout.boundingBox.width;
+        }
+      }
+      availFlexW = Math.max(0, availFlexW);
+
       let curX = contentX;
       for (const ch of flowChildren) {
         const cb = ch.layout.boundingBox;
@@ -1049,14 +1115,17 @@
         const mR = ch.layout.margin?.right || 0;
         const mT = ch.layout.margin?.top || 0;
         const predX = curX + mL;
+        const predW = ch.layout.width?.mode === 'fill' && totalWeight > 0
+          ? availFlexW * ((ch.layout.width.weight || 1) / totalWeight)
+          : cb.width;
         const predY = container.layout.alignItems === 'center'
           ? contentY + (innerH - cb.height) / 2
           : container.layout.alignItems === 'end'
             ? contentY + innerH - cb.height
             : contentY + mT;
         if (Math.abs(predX - cb.x) > tol || Math.abs(predY - cb.y) > tol) return false;
-        if (container.layout.clipsContent && predX + cb.width > pBox.x + pBox.width + 2) return false;
-        curX = predX + cb.width + mR + gap;
+        if (container.layout.clipsContent && predX + predW > pBox.x + pBox.width + 2) return false;
+        curX = predX + predW + mR + gap;
       }
       return true;
     }
@@ -1232,7 +1301,7 @@
       }
       adaptPillOrButtonSizing(node);
       if (!isRoot && !checkFlowConservation(node, pBox, pBorderW, 4)) {
-        return promoteToExactStack(node, [...workChildren, ...overlays], pBox);
+        return promoteToExactStack(node, node.children, pBox);
       }
       return node;
     }
@@ -1330,7 +1399,7 @@
               item.layout.margin = { ...(item.layout.margin || { top: 0, right: 0, bottom: 0, left: 0 }), left: dx };
             }
             if (dr > 3) {
-              const rInset = item.type === 'Grid' ? (dx > 3 ? Math.min(dr, dx) : 0) : dr;
+              const rInset = (item.type === 'Grid' || item._isEqualColRow) ? (dx > 3 ? Math.min(dr, dx) : 0) : dr;
               if (rInset > 3) {
                 item.layout.margin = { ...(item.layout.margin || { top: 0, right: 0, bottom: 0, left: 0 }), right: rInset };
               }
@@ -1453,7 +1522,7 @@
 
       adaptPillOrButtonSizing(node);
       if (!isRoot && !checkFlowConservation(node, pBox, pBorderW, 4)) {
-        return promoteToExactStack(node, [...workChildren, ...overlays], pBox);
+        return promoteToExactStack(node, node.children, pBox);
       }
       return node;
     }
@@ -1481,6 +1550,7 @@
     delete node._clipBox;
     delete node._paintOrder;
     delete node._isUnderlay;
+    delete node._isEqualColRow;
     const fillsCount = (node.style && node.style.fills) ? node.style.fills.length : 0;
     const hasUnparsed = Boolean(node.meta.unparsedEffects && node.meta.unparsedEffects.length > 0);
     const hasBlend = Boolean(node.style && node.style.mixBlendMode && node.style.mixBlendMode !== 'normal');

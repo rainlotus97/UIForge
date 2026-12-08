@@ -1011,4 +1011,32 @@ test('StyleParser parses blur-before-offset, feFlood, innerShadow, and ignores S
   const root = doc.root;
   assert.equal(root.type, 'Row');
   assert.equal(root.layout.alignItems, 'center');
+
+  // 4) Single-child container must not throw TDZ ReferenceError & 3-column divided Row must distribute equally
+  const sceneDiv3 = {
+    viewport: { width: 360, height: 140 },
+    flatNodes: [
+      { id: 'bg', type: 'Box', name: 'Card', boundingBox: { x: 0, y: 0, width: 360, height: 140 }, style: { fills: [{ type: 'solid', color: { value: '#111827' } }] }, paintOrder: 0 },
+      { id: 'pill_box', type: 'Box', name: 'Pill', boundingBox: { x: 16, y: 12, width: 60, height: 24 }, style: { fills: [{ type: 'solid', color: { value: '#1E293B' } }] }, paintOrder: 1 },
+      { id: 'pill_txt', type: 'Text', name: 'PillTxt', boundingBox: { x: 30, y: 16, width: 32, height: 16 }, text: { content: '标题', style: { fontSize: 12, fill: { type: 'solid', color: { value: '#FFFFFF' } } } }, paintOrder: 2 },
+      // 3-column row separated by 2 vertical dividers
+      { id: 'c1_l', type: 'Text', boundingBox: { x: 16, y: 60, width: 40, height: 16 }, text: { content: '涌高', style: { fontSize: 12, fill: { type: 'solid', color: { value: '#94A3B8' } } } }, paintOrder: 3 },
+      { id: 'c1_v', type: 'Text', boundingBox: { x: 16, y: 84, width: 48, height: 20 }, text: { content: '0.1 m', style: { fontSize: 16, fill: { type: 'solid', color: { value: '#FFFFFF' } } } }, paintOrder: 4 },
+      { id: 'd1', type: 'Divider', boundingBox: { x: 125, y: 60, width: 1, height: 44 }, style: { fills: [{ type: 'solid', color: { value: '#334155' } }] }, paintOrder: 5 },
+      { id: 'c2_l', type: 'Text', boundingBox: { x: 140, y: 60, width: 40, height: 16 }, text: { content: '涌向', style: { fontSize: 12, fill: { type: 'solid', color: { value: '#94A3B8' } } } }, paintOrder: 6 },
+      { id: 'c2_v', type: 'Text', boundingBox: { x: 140, y: 84, width: 44, height: 20 }, text: { content: 'ENE', style: { fontSize: 16, fill: { type: 'solid', color: { value: '#FFFFFF' } } } }, paintOrder: 7 },
+      { id: 'd2', type: 'Divider', boundingBox: { x: 235, y: 60, width: 1, height: 44 }, style: { fills: [{ type: 'solid', color: { value: '#334155' } }] }, paintOrder: 8 },
+      { id: 'c3_l', type: 'Text', boundingBox: { x: 250, y: 60, width: 56, height: 16 }, text: { content: '平均周期', style: { fontSize: 12, fill: { type: 'solid', color: { value: '#94A3B8' } } } }, paintOrder: 9 },
+      { id: 'c3_v', type: 'Text', boundingBox: { x: 250, y: 84, width: 42, height: 20 }, text: { content: '3.5 s', style: { fontSize: 16, fill: { type: 'solid', color: { value: '#FFFFFF' } } } }, paintOrder: 10 }
+    ]
+  };
+  const docDiv3 = LayoutInfer.buildIR2Document(sceneDiv3);
+  const findEqRow = (n) => (n?.type === 'Row' && n.children?.some(k => k.type === 'Divider')) ? n : (n?.children || []).map(findEqRow).find(Boolean);
+  const eqRow = findEqRow(docDiv3.root);
+  assert.ok(eqRow, '3-column divided row must be recognized');
+  assert.equal(eqRow.layout.width.mode, 'fill');
+  assert.ok(!eqRow.layout.margin?.right, '3-column divided row must not receive trailing right margin');
+  const eqCols = eqRow.children.filter(c => c.type === 'Column');
+  assert.equal(eqCols.length, 3);
+  assert.ok(eqCols.every(c => c.layout.width?.mode === 'fill' && c.layout.width?.weight >= 1));
 });
