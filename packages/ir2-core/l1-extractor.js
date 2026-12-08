@@ -722,6 +722,25 @@
     }
     if (maxHorizOverlapRatio > 0.35) return false;
 
+    // Split multi-scale text groups (e.g. large "4.2" + small "nm") so each scale keeps its own fontSize
+    const significantH = sorted.filter(b => b.height >= 7).map(b => b.height);
+    if (significantH.length >= 2) {
+      const maxH = Math.max(...significantH);
+      const minH = Math.min(...significantH);
+      if (maxH / minH >= 1.75) {
+        for (let k = 1; k < sorted.length; k++) {
+          const gap = sorted[k].x - (sorted[k - 1].x + sorted[k - 1].width);
+          if (gap >= maxH * 0.2) {
+            const leftMax = Math.max(...sorted.slice(0, k).map(b => b.height));
+            const rightMax = Math.max(...sorted.slice(k).map(b => b.height));
+            if (leftMax / Math.max(1, rightMax) >= 1.7 || rightMax / Math.max(1, leftMax) >= 1.7) {
+              return false;
+            }
+          }
+        }
+      }
+    }
+
     const sameBand = Math.max(...cBoxes.map(b => b.y + b.height)) - Math.min(...cBoxes.map(b => b.y)) <= 56;
     const totalM = children.reduce((acc, c) => acc + ((c.getAttribute('d') || '').match(/[Mm]/g) || []).length, 0);
     return sameBand && (totalM >= 3 || (children.length >= 2 && box.width >= box.height * 1.15));
@@ -1224,9 +1243,41 @@
         }
       }
 
-      // 7. <rect> -> Box
+      // 7. <rect> -> Box (preserve transformed <pattern> icon/sprite rects as lossless Vector so UV crop never tiles)
       if (tag === 'rect') {
         if (!hasFill && !hasBorder) return;
+        const rawFillAttr = el.getAttribute('fill') || (cs && cs.fill) || '';
+        const fillDef = rawFillAttr.includes('url(') ? queryDefByUrl(rootSvg, rawFillAttr) : null;
+        if (fillDef && fillDef.tagName.toLowerCase() === 'pattern' && box.width <= 240 && box.height <= 240) {
+          const useNode = fillDef.querySelector('use');
+          const imgNode = fillDef.querySelector('image');
+          const hasPatternOffset = Boolean(
+            fillDef.getAttribute('patternTransform') ||
+            (useNode && (useNode.getAttribute('transform') || useNode.getAttribute('x') || useNode.getAttribute('y'))) ||
+            (imgNode && (imgNode.getAttribute('transform') || imgNode.getAttribute('x') || imgNode.getAttribute('y'))) ||
+            parseFloat(fillDef.getAttribute('x') || '0') !== 0 ||
+            parseFloat(fillDef.getAttribute('y') || '0') !== 0
+          );
+          if (hasPatternOffset) {
+            const id = `icon_${iconIdx++}`;
+            const xml = serializeSvgFragment(el, rootSvg, inheritedCtx.opacity, rootRect);
+            recordRaw(id, el, box, { kind: 'pattern_rect_vector', groupId: inheritedCtx.groupId });
+            flatItems.push({
+              id,
+              name: layerName,
+              type: 'Vector',
+              boundingBox: box,
+              ...(inheritedCtx.clipBox ? { _clipBox: inheritedCtx.clipBox } : {}),
+              _paintOrder: paintOrder++,
+              _rawBox: rawBox,
+              _xmlParts: [xml],
+              _rawIds: [id],
+              _groupId: inheritedCtx.groupId,
+              unparsedEffects
+            });
+            return;
+          }
+        }
         const id = `box_${boxIdx++}`;
         recordRaw(id, el, box, { kind: 'rect_box', groupId: inheritedCtx.groupId });
         flatItems.push({

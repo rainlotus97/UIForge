@@ -911,3 +911,57 @@ test('L1Extractor bakes inherited fill onto serialized SVG and skips masked stro
   const wrappedStyleSvg = L1Extractor.wrapStandaloneSvg('<path class="st0" d="M0 0"/>', { x: 0, y: 0, width: 20, height: 20 }, mockSvgWithStyle, 'svg_st');
   assert.match(wrappedStyleSvg, /\.st0\{fill:#38BDF8;\}/);
 });
+
+test('L1Extractor splits multi-scale outlined text groups (4.2 + nm), keeps transformed pattern rects as Vector, and fitTextMetricsSync prioritizes glyph height', () => {
+  // 1) Multi-scale <g>: large "4.2" (height=30) + small "nm" (height=11) must NOT merge into 1 Text node
+  const p4 = makeMockEl('path', { id: 'p4', d: 'M10 10Q15 10 20 40Z M24 34H28V40Z M32 10Q40 10 48 40Z', fill: '#3B82F6' }, [], { left: 10, top: 10, width: 42, height: 30 });
+  p4.getBBox = () => ({ x: 10, y: 10, width: 42, height: 30 });
+  p4.getScreenCTM = () => ({ a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 });
+  const pNm = makeMockEl('path', { id: 'pnm', d: 'M64 26Q68 26 70 37Z M72 26Q76 26 78 37Z M80 26Q84 26 86 37Z', fill: '#3B82F6' }, [], { left: 64, top: 26, width: 22, height: 11 });
+  pNm.getBBox = () => ({ x: 64, y: 26, width: 22, height: 11 });
+  pNm.getScreenCTM = () => ({ a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 });
+  const mixedG = makeMockEl('g', { id: 'mixed_42nm' }, [p4, pNm], { left: 10, top: 10, width: 76, height: 30 });
+
+  // 2) Transformed <pattern> rect (e.g. sprite/lamp icon) must stay Vector rather than untiled Box
+  const patImg = makeMockEl('image', { href: 'data:image/png;base64,AAAA', transform: 'translate(-0.5 0) scale(0.01)' }, [], { left: 0, top: 0, width: 10, height: 10 });
+  const patEl = makeMockEl('pattern', { id: 'pat_lamp', width: '1', height: '1' }, [patImg], { left: 0, top: 0, width: 10, height: 10 });
+  patEl.querySelector = (s) => (s === 'image' ? patImg : null);
+  const lampRect = makeMockEl('rect', { id: 'lamp_rect', x: '10', y: '50', width: '64', height: '64', fill: 'url(#pat_lamp)' }, [], { left: 10, top: 50, width: 64, height: 64 });
+  lampRect.getBBox = () => ({ x: 10, y: 50, width: 64, height: 64 });
+  lampRect.getScreenCTM = () => ({ a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 });
+
+  const rootSvg = {
+    tagName: 'svg',
+    children: [mixedG, lampRect],
+    ownerDocument: {
+      defaultView: {
+        getComputedStyle: (el) => {
+          if (el === lampRect) return { display: 'block', visibility: 'visible', opacity: '1', fill: 'url("#pat_lamp")', stroke: 'none' };
+          return { display: 'block', visibility: 'visible', opacity: '1', fill: '#3B82F6', stroke: 'none' };
+        },
+        XMLSerializer: class { serializeToString() { return '<rect fill="url(#pat_lamp)"/>'; } }
+      }
+    },
+    getAttribute(k) { return k === 'width' ? '200' : k === 'height' ? '140' : null; },
+    getBoundingClientRect() { return { left: 0, top: 0, width: 200, height: 140 }; },
+    querySelectorAll() { return []; },
+    querySelector(sel) { return sel.includes('pat_lamp') ? patEl : null; }
+  };
+
+  const scene = L1Extractor.extractL1Scene(rootSvg);
+  const textNodes = scene.flatNodes.filter(n => n.type === 'Text');
+  assert.equal(textNodes.length, 2);
+  assert.ok(textNodes[0].text.style.fontSize > textNodes[1].text.style.fontSize * 1.5);
+  const lampVec = scene.flatNodes.find(n => n.type === 'Vector' && n.boundingBox.width === 64);
+  assert.ok(lampVec, 'Transformed pattern rect must remain Vector');
+
+  // 3) Missing space in OCR ("07-2514:30") must NOT inflate fontSize beyond glyph height
+  const fitTight = VlmBridge.fitTextMetricsSync(
+    (fs) => ({ actualBoundingBoxAscent: fs * 0.8, actualBoundingBoxDescent: fs * 0.15, width: fs * 5.2 }),
+    '07-2514:30',
+    { width: 92, height: 13.5 },
+    null,
+    null
+  );
+  assert.ok(fitTight.fontSize >= 13 && fitTight.fontSize <= 15);
+});

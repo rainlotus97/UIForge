@@ -463,7 +463,7 @@
     for (const it of targets) {
       const bh = Math.max(8, it.box.height || 16);
       const bw = Math.max(8, it.box.width || 32);
-      const targetH = Math.max(32, Math.min(44, Math.round(bh * 2)));
+      const targetH = Math.max(36, Math.min(48, Math.round(bh * 2.2)));
       const scale = targetH / bh;
       const w = Math.max(12, Math.ceil(bw * scale));
       const padX = 28;
@@ -523,6 +523,7 @@
     const minFs = Math.max(8, Math.floor(singleTargetH * 0.65));
     const maxFs = Math.min(120, Math.ceil(singleTargetH * 2.5));
     const candidates = [];
+    const fallbackCandidates = [];
 
     for (let fs = minFs; fs <= maxFs; fs++) {
       const tm = measureFn(fs, 400, sampleLine);
@@ -531,21 +532,25 @@
       const mw = Math.max(1, (tm.actualBoundingBoxLeft || 0) + (tm.actualBoundingBoxRight || tm.width || 0));
       const hErr = Math.abs(mh - singleTargetH) / singleTargetH;
       const wErr = Math.abs(mw - tw) / tw;
-      if (hErr <= 0.30) {
-        candidates.push({ fs, mh, mw, hErr, wErr, score: hErr * 1.6 + wErr * 2.8 });
+      const score = hErr * 3.0 + wErr * 1.2;
+      if (hErr <= 0.16) {
+        candidates.push({ fs, mh, mw, hErr, wErr, score });
+      } else if (hErr <= 0.30) {
+        fallbackCandidates.push({ fs, mh, mw, hErr, wErr, score });
       }
     }
 
-    if (candidates.length === 0) {
+    const pool = candidates.length > 0 ? candidates : fallbackCandidates;
+    if (pool.length === 0) {
       return { fontSize: Math.max(10, round(singleTargetH)), fontWeight: 400, lineHeight: { value: round(th + 0.5, 1), unit: 'px' } };
     }
 
-    candidates.sort((a, b) => a.score - b.score);
-    const bestGeo = candidates[0];
+    pool.sort((a, b) => a.score - b.score);
+    const bestGeo = pool[0];
     let best = { fontSize: bestGeo.fs, fontWeight: 400, mh: bestGeo.mh, score: bestGeo.score };
 
     if (typeof inkDensityProbeFn === 'function' && svgDensity !== null) {
-      const topFs = candidates.slice(0, 2).filter(c => c.score <= bestGeo.score + 0.04);
+      const topFs = pool.slice(0, 2).filter(c => c.score <= bestGeo.score + 0.04);
       let bestCombined = Infinity;
       for (const cand of topFs) {
         for (const fw of [400, 500, 600, 700]) {
