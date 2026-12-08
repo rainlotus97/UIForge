@@ -51,6 +51,7 @@
     lblOpacity: document.getElementById('lblOpacity'),
     rngScale: document.getElementById('rngScale'),
     lblScale: document.getElementById('lblScale'),
+    selScaleMode: document.getElementById('selScaleMode'),
     stateBar: document.getElementById('stateBar'),
     chkCompactAssets: document.getElementById('chkCompactAssets'),
     compactAssetsWrap: document.getElementById('compactAssetsWrap'),
@@ -178,12 +179,18 @@
       const vpW = Math.round(doc.meta.viewport.width * scalePct);
       return emitHtmlDocument(doc, {
         viewportWidth: vpW,
+        scaleMode: els.selScaleMode?.value || 'fluid',
         activeStates: state.activeStates,
         absoluteMode: els.chkAbsoluteMode.checked
       });
     }
     if (state.activeJsonTab === 'arkui') {
-      return emitArkUI(doc);
+      const scalePct = Number(els.rngScale.value) / 100;
+      const vpW = Math.round(doc.meta.viewport.width * scalePct);
+      return emitArkUI(doc, {
+        viewportWidth: vpW,
+        scaleMode: els.selScaleMode?.value || 'fluid'
+      });
     }
 
     const copy = deepClone(doc);
@@ -219,6 +226,7 @@
       absoluteMode: els.chkAbsoluteMode.checked,
       showGuides: els.chkShowLayoutGuides.checked,
       viewportWidth: targetW,
+      scaleMode: els.selScaleMode?.value || 'fluid',
       activeStates: state.activeStates,
       onTriggerState: (stateId) => {
         state.activeStates[stateId] = !state.activeStates[stateId];
@@ -443,6 +451,7 @@
   els.selStressMode.onchange = recomputeAndRender;
   els.selKvMode.onchange = recomputeAndRender;
   els.rngScale.oninput = recomputeAndRender;
+  if (els.selScaleMode) els.selScaleMode.onchange = recomputeAndRender;
   els.rngCurtain.oninput = updateCurtainStyle;
   els.rngOpacity.oninput = updateCurtainStyle;
 

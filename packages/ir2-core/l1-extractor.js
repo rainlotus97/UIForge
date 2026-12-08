@@ -107,7 +107,7 @@
   function detectEvenOddBorderRing(el, cs, box, fillPaint) {
     if (!fillPaint) return null;
     if (el.tagName.toLowerCase() !== 'path') return null;
-    if (box.width <= 24 && box.height <= 20) return null;
+    if (box.width < 28 || box.height < 22) return null;
     const fillRule = (el.getAttribute('fill-rule') || (cs && cs.fillRule) || '').toLowerCase();
     if (fillRule !== 'evenodd') return null;
 

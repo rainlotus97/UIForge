@@ -23,6 +23,13 @@
       <button id="btnDownloadIr">下载 ir2.json</button>
       <span class="sep"></span>
       <label class="ctrl-label">
+        适配模式：
+        <select id="selScaleMode">
+          <option value="proportional" selected>比例尺等比</option>
+          <option value="fluid">流体自适应</option>
+        </select>
+      </label>
+      <label class="ctrl-label">
         屏宽缩放：<span id="lblScale">100%</span>
         <input type="range" id="rngScale" min="80" max="130" value="100" step="5" />
       </label>

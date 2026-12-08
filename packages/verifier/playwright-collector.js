@@ -26,16 +26,20 @@ const {
 } = require('./diff-engine');
 
 async function launchBrowser(chromium) {
-  const channels = ['msedge', 'chrome'];
+  const attempts = [
+    { channel: 'msedge', headless: true },
+    { channel: 'chrome', headless: true },
+    { headless: true }
+  ];
   let lastErr = null;
-  for (const channel of channels) {
+  for (const opts of attempts) {
     try {
-      return await chromium.launch({ channel, headless: true });
+      return await chromium.launch(opts);
     } catch (err) {
       lastErr = err;
     }
   }
-  throw new Error(`Failed to launch Edge or Chrome via playwright-core: ${lastErr?.message}`);
+  throw new Error(`Failed to launch Chromium/Chrome/Edge via playwright-core: ${lastErr?.message}`);
 }
 
 async function injectIR2Runtime(page) {

@@ -16,6 +16,7 @@
   const BASE_EMITTER_CSS = `
 .ir2-root { font-family: "PingFang SC", "HarmonyOS Sans SC", "Microsoft YaHei", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
 .ir2-root, .ir2-root * { box-sizing: border-box; }
+.ir2-scale-frame { position: relative; box-sizing: border-box; flex-shrink: 0; }
 .ir2-grad-border { position: relative; }
 .ir2-grad-border::before {
   content: "";
@@ -443,6 +444,24 @@
     }
   }
 
+  function resolveScaleConfig(rootBox, options = {}) {
+    if (options.scaleMode !== 'proportional' || options.absoluteMode) return null;
+    const designW = Math.max(1, rootBox.width || 1);
+    const designH = Math.max(1, rootBox.height || 1);
+    const targetW = Math.max(1, options.viewportWidth || designW);
+    const minScale = typeof options.minScale === 'number' ? options.minScale : 0.5;
+    const maxScale = typeof options.maxScale === 'number' ? options.maxScale : 2.0;
+    const rawScale = targetW / designW;
+    const scale = Math.max(minScale, Math.min(maxScale, Math.round(rawScale * 10000) / 10000));
+    return {
+      scale,
+      designWidth: designW,
+      designHeight: designH,
+      scaledWidth: Math.round(designW * scale),
+      scaledHeight: Math.round(designH * scale)
+    };
+  }
+
   /** Render IR2 document directly into a DOM container */
   function renderIR2ToDOM(irDoc, mountEl, options = {}) {
     ensureBaseStyleTag(mountEl);
@@ -458,6 +477,8 @@
 
     const assets = resolvedDoc.assets || {};
     const rootBox = resolvedDoc.root.layout.boundingBox;
+    const scaleCfg = resolveScaleConfig(rootBox, options);
+    const renderOpts = scaleCfg ? { ...options, viewportWidth: rootBox.width } : options;
 
     function buildNode(node, parentType, parentBox, isRoot) {
       const el = document.createElement('div');
@@ -466,7 +487,7 @@
       if (isRoot) el.classList.add('ir2-root');
 
       const bb = node.layout?.boundingBox || { x: 0, y: 0, width: 0, height: 0 };
-      const { styles, classes } = computeNodeStyleMap(node, parentType, parentBox, isRoot, assets, options);
+      const { styles, classes } = computeNodeStyleMap(node, parentType, parentBox, isRoot, assets, renderOpts);
       classes.forEach(c => el.classList.add(c));
 
       const trCss = transitionIndex.get(node.id);
@@ -552,7 +573,23 @@
       return el;
     }
 
-    mountEl.appendChild(buildNode(resolvedDoc.root, null, rootBox, true));
+    const rootEl = buildNode(resolvedDoc.root, null, rootBox, true);
+    if (scaleCfg) {
+      const frameEl = document.createElement('div');
+      frameEl.className = 'ir2-scale-frame';
+      frameEl.dataset.scaleMode = 'proportional';
+      frameEl.dataset.designScale = String(scaleCfg.scale);
+      frameEl.style.width = `${scaleCfg.scaledWidth}px`;
+      frameEl.style.height = `${scaleCfg.scaledHeight}px`;
+      rootEl.style.transformOrigin = 'top left';
+      rootEl.style.transform = rootEl.style.transform
+        ? `${rootEl.style.transform} scale(${scaleCfg.scale})`
+        : `scale(${scaleCfg.scale})`;
+      frameEl.appendChild(rootEl);
+      mountEl.appendChild(frameEl);
+    } else {
+      mountEl.appendChild(rootEl);
+    }
   }
 
   function camelToKebab(str) {
@@ -578,11 +615,17 @@
     }
     const assets = resolvedDoc.assets || {};
     const rootBox = resolvedDoc.root.layout.boundingBox;
+    const scaleCfg = resolveScaleConfig(rootBox, options);
+    const renderOpts = scaleCfg ? { ...options, viewportWidth: rootBox.width } : options;
 
     function renderNodeHtml(node, parentType, parentBox, isRoot) {
       const bb = node.layout?.boundingBox || { x: 0, y: 0, width: 0, height: 0 };
-      const { styles, classes } = computeNodeStyleMap(node, parentType, parentBox, isRoot, assets, options);
+      const { styles, classes } = computeNodeStyleMap(node, parentType, parentBox, isRoot, assets, renderOpts);
       if (isRoot) classes.unshift('ir2-root');
+      if (isRoot && scaleCfg) {
+        styles.transformOrigin = 'top left';
+        styles.transform = styles.transform ? `${styles.transform} scale(${scaleCfg.scale})` : `scale(${scaleCfg.scale})`;
+      }
 
       const trCss = transitionIndex.get(node.id);
       if (trCss) styles.transition = trCss;
@@ -636,7 +679,10 @@
       return `<div data-ir-id="${escapeXml(node.id)}" data-ir-type="${escapeXml(node.type)}"${clsAttr}${trigAttr} style="${escapeXml(styleStr)}">${inner}</div>`;
     }
 
-    const bodyHtml = renderNodeHtml(resolvedDoc.root, null, rootBox, true);
+    const rawRootHtml = renderNodeHtml(resolvedDoc.root, null, rootBox, true);
+    const bodyHtml = scaleCfg
+      ? `<div class="ir2-scale-frame" data-scale-mode="proportional" data-design-scale="${scaleCfg.scale}" style="width:${scaleCfg.scaledWidth}px;height:${scaleCfg.scaledHeight}px">${rawRootHtml}</div>`
+      : rawRootHtml;
     const statesJson = JSON.stringify(resolvedDoc.states || []);
     const transitionsJson = JSON.stringify(resolvedDoc.transitions || []);
 

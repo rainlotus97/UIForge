@@ -69,6 +69,11 @@
   /** Emit HarmonyOS ArkTS (@Component) code with .id('ir_...') traceability & animateTo states */
   function emitArkUI(irDoc, options = {}) {
     const componentName = options.componentName || 'IR2GeneratedView';
+    const isProportionalScale = options.scaleMode === 'proportional';
+    const rootBox = irDoc.root?.layout?.boundingBox || {};
+    const designW = Math.max(1, rootBox.width || irDoc.meta?.viewport?.width || 1);
+    const designH = Math.max(1, rootBox.height || irDoc.meta?.viewport?.height || 1);
+    const initVpW = Math.max(1, options.viewportWidth || designW);
     const states = Array.isArray(irDoc.states) ? irDoc.states : [];
     const transitions = Array.isArray(irDoc.transitions) ? irDoc.transitions : [];
 
@@ -92,7 +97,15 @@
       const initVal = st.kind === 'switch' ? (st.defaultActive ? 'false' : 'true') : (st.defaultActive ? 'true' : 'false');
       lines.push(`  @State ${varName}: boolean = ${initVal};`);
     }
-    if (states.length > 0) lines.push('');
+    if (isProportionalScale) {
+      lines.push(`  @StorageProp('windowWidthVp') windowWidthVp: number = ${initVpW};`);
+      lines.push('');
+      lines.push('  private get designScale(): number {');
+      lines.push(`    const ratio = this.windowWidthVp / ${designW};`);
+      lines.push('    return Math.max(0.5, Math.min(2.0, ratio));');
+      lines.push('  }');
+    }
+    if (states.length > 0 || isProportionalScale) lines.push('');
 
     lines.push('  build() {');
 
@@ -425,7 +438,20 @@
       emitFlowBody(indent, depth, true, children);
     }
 
-    emitNode(irDoc.root, null, 2);
+    if (isProportionalScale) {
+      lines.push(`    Stack({ alignContent: Alignment.TopStart }) {`);
+      lines.push(`      Column() {`);
+      emitNode(irDoc.root, null, 4);
+      lines.push(`      }`);
+      lines.push(`        .width(${designW})`);
+      lines.push(`        .height(${designH})`);
+      lines.push(`        .scale({ x: this.designScale, y: this.designScale, centerX: 0, centerY: 0 })`);
+      lines.push(`    }`);
+      lines.push(`      .width(Math.round(${designW} * this.designScale))`);
+      lines.push(`      .height(Math.round(${designH} * this.designScale))`);
+    } else {
+      emitNode(irDoc.root, null, 2);
+    }
     lines.push('  }');
     lines.push('}');
     return lines.join('\n');

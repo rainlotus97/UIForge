@@ -335,3 +335,29 @@ test('HtmlEmitter and ArkUiEmitter emit Scroll, layered Column+Stack overlays, a
   assert.match(ark, /\.markAnchor\(\{ x: 60, y: 0 \}\)/);
   assert.match(ark, /Text\("滚动正文"\)/);
 });
+
+test('HtmlEmitter and ArkUiEmitter support bounded proportional design-scale mode', () => {
+  const htmlProp = HtmlEmitter.emitHtmlDocument(SAMPLE_IR, {
+    scaleMode: 'proportional',
+    viewportWidth: 300
+  });
+  assert.match(htmlProp, /class="ir2-scale-frame"/);
+  assert.match(htmlProp, /data-scale-mode="proportional"/);
+  assert.match(htmlProp, /data-design-scale="0\.8"/);
+  assert.match(htmlProp, /style="width:300px;height:176px"/);
+  assert.match(htmlProp, /transform:scale\(0\.8\)/);
+
+  const htmlClamped = HtmlEmitter.emitHtmlDocument(SAMPLE_IR, {
+    scaleMode: 'proportional',
+    viewportWidth: 1200
+  });
+  assert.match(htmlClamped, /data-design-scale="2"/);
+  assert.match(htmlClamped, /transform:scale\(2\)/);
+
+  const arkProp = ArkUiEmitter.emitArkUI(SAMPLE_IR, {
+    scaleMode: 'proportional',
+    viewportWidth: 300
+  });
+  assert.match(arkProp, /private get designScale\(\): number/);
+  assert.match(arkProp, /\.scale\(\{ x: this\.designScale, y: this\.designScale, centerX: 0, centerY: 0 \}\)/);
+});

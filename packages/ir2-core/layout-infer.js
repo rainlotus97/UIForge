@@ -137,10 +137,25 @@
       if (!pinnedClipHost) {
         for (const cand of containers) {
           if (cand === node) continue;
-          const candArea = cand.layout.boundingBox.width * cand.layout.boundingBox.height;
-          if (candArea > area && candArea < bestArea && boxContains(cand.layout.boundingBox, node.layout.boundingBox, 3)) {
-            bestParent = cand;
-            bestArea = candArea;
+          const cb = cand.layout.boundingBox;
+          const nb = node.layout.boundingBox;
+          const candArea = cb.width * cb.height;
+          if (candArea > area && candArea < bestArea) {
+            const strictContained = boxContains(cb, nb, 3);
+            const isSmallEdgeAttachment =
+              cand !== root &&
+              area <= candArea * 0.22 &&
+              nb.x >= cb.x - 10 &&
+              nb.x + nb.width <= cb.x + cb.width + 10 &&
+              nb.y >= cb.y - 10 &&
+              nb.y + nb.height <= cb.y + cb.height + 10 &&
+              boxesOverlap(cb, nb, -1) &&
+              (nb.x + nb.width / 2 >= cb.x - 2 && nb.x + nb.width / 2 <= cb.x + cb.width + 2) &&
+              (nb.y + nb.height / 2 >= cb.y - 2 && nb.y + nb.height / 2 <= cb.y + cb.height + 2);
+            if (strictContained || isSmallEdgeAttachment) {
+              bestParent = cand;
+              bestArea = candArea;
+            }
           } else if (
             node.meta?.isDecoration &&
             node.type !== 'Box' &&
@@ -522,82 +537,15 @@
     return true;
   }
 
-  function tryBuildGridBlock(runBands, parentBox) {
-    if (runBands.length < 2) return null;
-
-    const bandClusters = runBands.map(b => splitBandIntoHorizontalClusters(b, 24));
-    const multiColRows = bandClusters.filter(cs => cs.length >= 2).length;
-    if (multiColRows < 2) return null;
-
-    const allClusters = bandClusters.flatMap((cs, rowIdx) =>
-      cs.map(c => ({ ...c, rowIdx }))
-    ).sort((a, b) => a.box.x - b.box.x);
-
-    const tracks = [];
-    let cur = [allClusters[0]];
-    let maxRight = allClusters[0].box.x + allClusters[0].box.width;
-
-    for (let i = 1; i < allClusters.length; i++) {
-      const c = allClusters[i];
-      if (c.box.x <= maxRight + 20) {
-        cur.push(c);
-        maxRight = Math.max(maxRight, c.box.x + c.box.width);
-      } else {
-        tracks.push(cur);
-        cur = [c];
-        maxRight = c.box.x + c.box.width;
-      }
-    }
-    tracks.push(cur);
-
-    if (tracks.length < 2 || tracks.length > 8) return null;
-
-    const trackMeta = [];
-    for (const tr of tracks) {
-      const uniqueRows = new Set(tr.map(c => c.rowIdx));
-      if (uniqueRows.size < 2) return null;
-      const xs = tr.map(c => c.box.x);
-      if (Math.max(...xs) - Math.min(...xs) > 34) return null;
-      const tBox = unionBox(tr.map(c => c.box));
-      trackMeta.push({ minX: tBox.x, maxX: tBox.x + tBox.width, startX: Math.min(...xs) });
-    }
-
-    const colCount = tracks.length;
-    const rawRows = runBands.map((_, rowIdx) => {
-      const rowCells = Array.from({ length: colCount }, () => []);
-      const rowSpans = Array.from({ length: colCount }, () => 1);
-      const spannedSkip = new Set();
-      for (const c of bandClusters[rowIdx]) {
-        const cStart = trackMeta.findIndex(t => Math.abs(c.box.x - t.minX) <= 24 || (c.box.x >= t.minX - 6 && c.box.x <= t.maxX + 6));
-        if (cStart === -1) return null;
-        let cEnd = cStart;
-        for (let tIdx = cStart; tIdx < colCount; tIdx++) {
-          if (c.box.x + c.box.width > trackMeta[tIdx].maxX + 8 && tIdx + 1 < colCount && c.box.x + c.box.width >= trackMeta[tIdx + 1].minX - 6) {
-            cEnd = tIdx + 1;
-          } else if (c.box.x + c.box.width <= trackMeta[tIdx].maxX + 12) {
-            cEnd = tIdx;
-            break;
-          }
-        }
-        if (c.box.x + c.box.width > trackMeta[cEnd].maxX + 12) return null;
-        if (rowCells[cStart].length > 0 || spannedSkip.has(cStart)) return null;
-        rowCells[cStart].push(...c.nodes);
-        const span = cEnd - cStart + 1;
-        rowSpans[cStart] = span;
-        for (let k = cStart + 1; k <= cEnd; k++) spannedSkip.add(k);
-      }
-      return { cells: rowCells, spans: rowSpans, spannedSkip, box: unionBox(runBands[rowIdx].map(n => n.layout.boundingBox)) };
-    });
-
-    if (rawRows.some(r => r === null)) return null;
-
+  function assembleGridNode(rawRows, trackMeta, runBands, parentBox, buildCellFn) {
+    const colCount = trackMeta.length;
     const semanticRows = [];
     for (let r = 0; r < rawRows.length; r++) {
       const curr = rawRows[r];
       const next = rawRows[r + 1];
 
       let canMergeMetricRow = false;
-      if (next) {
+      if (next && !curr.macroMode && !next.macroMode) {
         const vGap = next.box.y - (curr.box.y + curr.box.height);
         if (vGap >= -2 && vGap <= 16) {
           let hasAnyMetricPair = false;
@@ -631,7 +579,7 @@
             if (curr.spans[c] > 1) cell.layout.colSpan = curr.spans[c];
             mergedCells.push({ colIdx: c, span: curr.spans[c], node: cell });
           } else if (topNodes.length > 0) {
-            const cell = topNodes.length === 1 ? topNodes[0] : buildRowFromNodes(topNodes);
+            const cell = buildCellFn(topNodes);
             if (curr.spans[c] > 1) cell.layout.colSpan = curr.spans[c];
             mergedCells.push({ colIdx: c, span: curr.spans[c], node: cell });
           } else {
@@ -648,7 +596,7 @@
           if (nodes.length === 0) {
             entries.push({ colIdx: c, span: 1, node: null });
           } else {
-            const cell = nodes.length === 1 ? nodes[0] : buildRowFromNodes(nodes);
+            const cell = buildCellFn(nodes);
             if (curr.spans[c] > 1) cell.layout.colSpan = curr.spans[c];
             entries.push({ colIdx: c, span: curr.spans[c], node: cell });
           }
@@ -760,6 +708,162 @@
     };
   }
 
+  /**
+   * Macro-gutter column Grid fallback: groups stacked dashboard columns separated by wide
+   * vertical whitespace gutters when tight 24px clustering splits composite sub-blocks.
+   */
+  function tryBuildMacroColumnGrid(runBands, parentBox) {
+    if (runBands.length < 2) return null;
+    const allNodes = runBands.flat();
+    const sortedX = [...allNodes].sort((a, b) => a.layout.boundingBox.x - b.layout.boundingBox.x);
+    if (sortedX.length < 4) return null;
+
+    const gutterPad = Math.max(32, round(parentBox.width * 0.04));
+    const macroCols = [];
+    let cur = {
+      minX: sortedX[0].layout.boundingBox.x,
+      maxX: sortedX[0].layout.boundingBox.x + sortedX[0].layout.boundingBox.width,
+      nodes: [sortedX[0]]
+    };
+    for (let i = 1; i < sortedX.length; i++) {
+      const nb = sortedX[i].layout.boundingBox;
+      if (nb.x <= cur.maxX + gutterPad) {
+        cur.maxX = Math.max(cur.maxX, nb.x + nb.width);
+        cur.nodes.push(sortedX[i]);
+      } else {
+        macroCols.push(cur);
+        cur = { minX: nb.x, maxX: nb.x + nb.width, nodes: [sortedX[i]] };
+      }
+    }
+    macroCols.push(cur);
+    if (macroCols.length < 2 || macroCols.length > 6) return null;
+
+    const colCount = macroCols.length;
+    const colRowCounts = Array.from({ length: colCount }, () => 0);
+    let multiColRows = 0;
+
+    const rawRows = [];
+    for (const band of runBands) {
+      const rowCells = Array.from({ length: colCount }, () => []);
+      const rowSpans = Array.from({ length: colCount }, () => 1);
+      const spannedSkip = new Set();
+      let rowHits = 0;
+
+      for (const n of band) {
+        const nb = n.layout.boundingBox;
+        const hits = [];
+        for (let c = 0; c < colCount; c++) {
+          if (nb.x <= macroCols[c].maxX + 4 && (nb.x + nb.width) >= macroCols[c].minX - 4) {
+            hits.push(c);
+          }
+        }
+        if (hits.length !== 1) return null;
+        const c = hits[0];
+        if (rowCells[c].length === 0) rowHits++;
+        rowCells[c].push(n);
+      }
+
+      if (rowHits >= 2) multiColRows++;
+      for (let c = 0; c < colCount; c++) {
+        if (rowCells[c].length > 0) colRowCounts[c]++;
+      }
+      rawRows.push({
+        macroMode: true,
+        cells: rowCells,
+        spans: rowSpans,
+        spannedSkip,
+        box: unionBox(band.map(n => n.layout.boundingBox))
+      });
+    }
+
+    if (multiColRows < 2 || colRowCounts.some(cnt => cnt < 2)) return null;
+
+    const trackMeta = macroCols.map(col => ({
+      minX: col.minX,
+      maxX: col.maxX,
+      startX: col.minX
+    }));
+
+    return assembleGridNode(rawRows, trackMeta, runBands, parentBox, (nodes) => {
+      if (nodes.length === 1) return nodes[0];
+      return inferLayoutTree(makeVirtualContainer(`grid_cell_${virtualCounter++}`, 'Box', nodes), false);
+    });
+  }
+
+  function tryBuildGridBlock(runBands, parentBox) {
+    if (runBands.length < 2) return null;
+
+    const bandClusters = runBands.map(b => splitBandIntoHorizontalClusters(b, 24));
+    const multiColRows = bandClusters.filter(cs => cs.length >= 2).length;
+    if (multiColRows < 2) return tryBuildMacroColumnGrid(runBands, parentBox);
+
+    const allClusters = bandClusters.flatMap((cs, rowIdx) =>
+      cs.map(c => ({ ...c, rowIdx }))
+    ).sort((a, b) => a.box.x - b.box.x);
+
+    const tracks = [];
+    let cur = [allClusters[0]];
+    let maxRight = allClusters[0].box.x + allClusters[0].box.width;
+
+    for (let i = 1; i < allClusters.length; i++) {
+      const c = allClusters[i];
+      if (c.box.x <= maxRight + 20) {
+        cur.push(c);
+        maxRight = Math.max(maxRight, c.box.x + c.box.width);
+      } else {
+        tracks.push(cur);
+        cur = [c];
+        maxRight = c.box.x + c.box.width;
+      }
+    }
+    tracks.push(cur);
+
+    if (tracks.length < 2 || tracks.length > 8) return tryBuildMacroColumnGrid(runBands, parentBox);
+
+    const trackMeta = [];
+    for (const tr of tracks) {
+      const uniqueRows = new Set(tr.map(c => c.rowIdx));
+      if (uniqueRows.size < 2) return tryBuildMacroColumnGrid(runBands, parentBox);
+      const xs = tr.map(c => c.box.x);
+      if (Math.max(...xs) - Math.min(...xs) > 34) return tryBuildMacroColumnGrid(runBands, parentBox);
+      const tBox = unionBox(tr.map(c => c.box));
+      trackMeta.push({ minX: tBox.x, maxX: tBox.x + tBox.width, startX: Math.min(...xs) });
+    }
+
+    const colCount = tracks.length;
+    const rawRows = runBands.map((_, rowIdx) => {
+      const rowCells = Array.from({ length: colCount }, () => []);
+      const rowSpans = Array.from({ length: colCount }, () => 1);
+      const spannedSkip = new Set();
+      for (const c of bandClusters[rowIdx]) {
+        const cStart = trackMeta.findIndex(t => Math.abs(c.box.x - t.minX) <= 24 || (c.box.x >= t.minX - 6 && c.box.x <= t.maxX + 6));
+        if (cStart === -1) return null;
+        let cEnd = cStart;
+        for (let tIdx = cStart; tIdx < colCount; tIdx++) {
+          if (c.box.x + c.box.width > trackMeta[tIdx].maxX + 8 && tIdx + 1 < colCount && c.box.x + c.box.width >= trackMeta[tIdx + 1].minX - 6) {
+            cEnd = tIdx + 1;
+          } else if (c.box.x + c.box.width <= trackMeta[tIdx].maxX + 12) {
+            cEnd = tIdx;
+            break;
+          }
+        }
+        if (c.box.x + c.box.width > trackMeta[cEnd].maxX + 12) return null;
+        if (rowCells[cStart].length > 0 || spannedSkip.has(cStart)) return null;
+        rowCells[cStart].push(...c.nodes);
+        const span = cEnd - cStart + 1;
+        rowSpans[cStart] = span;
+        for (let k = cStart + 1; k <= cEnd; k++) spannedSkip.add(k);
+      }
+      return { cells: rowCells, spans: rowSpans, spannedSkip, box: unionBox(runBands[rowIdx].map(n => n.layout.boundingBox)) };
+    });
+
+    if (rawRows.some(r => r === null)) return tryBuildMacroColumnGrid(runBands, parentBox);
+
+    return assembleGridNode(rawRows, trackMeta, runBands, parentBox, (nodes) =>
+      nodes.length === 1 ? nodes[0] : buildRowFromNodes(nodes)
+    );
+  }
+
   function adaptPillOrButtonSizing(node) {
     const bb = node.layout.boundingBox;
     const isCompactContainer = bb.width <= 180 && bb.height <= 56;
@@ -793,7 +897,10 @@
         continue;
       }
       const cb = cand.layout.boundingBox;
+      const pArea = Math.max(1, pBox.width * pBox.height);
+      const cbArea = cb.width * cb.height;
       const isSmall = cb.width <= pBox.width * 0.35 && cb.height <= pBox.height * 0.4;
+      const isEdgeCap = cbArea <= pArea * 0.20 && (cb.width <= pBox.width * 0.25 || cb.height <= pBox.height * 0.25);
       const isNamedBadge = /^(badge|float|tag_corner|corner)/i.test(cand.name || '');
 
       // Check 2D overlap with any non-decoration sibling, or corner badge offset vertically from same-Y siblings
@@ -803,6 +910,12 @@
         boxesOverlap(cb, other.layout.boundingBox, -1) &&
         (cb.width * cb.height) < (other.layout.boundingBox.width * other.layout.boundingBox.height) * 0.45
       );
+
+      const protrudesOutside =
+        cb.x < pBox.x - 0.5 ||
+        cb.x + cb.width > pBox.x + pBox.width + 0.5 ||
+        cb.y < pBox.y - 0.5 ||
+        cb.y + cb.height > pBox.y + pBox.height + 0.5;
 
       const nearRightOrTopCorner =
         (pBox.x + pBox.width) - (cb.x + cb.width) <= 24 &&
@@ -814,7 +927,7 @@
         return yOverlap && Math.abs(cb.y - ob.y) >= 8;
       });
 
-      if (isSmall && (overlapsOther || (isNamedBadge && nearRightOrTopCorner && yConflictsWithDifferentTop))) {
+      if ((isSmall && (overlapsOther || (isNamedBadge && nearRightOrTopCorner && yConflictsWithDifferentTop))) || ((isSmall || isEdgeCap) && protrudesOutside)) {
         overlays.push(cand);
       } else {
         flow.push(cand);
@@ -846,11 +959,11 @@
     const bottomDist = round((pBox.y + pBox.height) - (ob.y + ob.height));
 
     const inset = {};
-    if (rightDist < leftDist && rightDist <= 40) inset.right = Math.max(0, rightDist);
-    else inset.left = Math.max(0, leftDist);
+    if (rightDist < leftDist && rightDist <= 40) inset.right = rightDist >= -12 ? rightDist : Math.max(0, rightDist);
+    else inset.left = leftDist >= -12 ? leftDist : Math.max(0, leftDist);
 
-    if (bottomDist < topDist && bottomDist <= 40) inset.bottom = Math.max(0, bottomDist);
-    else inset.top = Math.max(0, topDist);
+    if (bottomDist < topDist && bottomDist <= 40) inset.bottom = bottomDist >= -12 ? bottomDist : Math.max(0, bottomDist);
+    else inset.top = topDist >= -12 ? topDist : Math.max(0, topDist);
 
     overlay.layout.position = 'absolute';
     overlay.layout.inset = inset;

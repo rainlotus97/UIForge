@@ -696,3 +696,76 @@ test('VlmBridge.fitTextMetricsSync fits exact fontSize/fontWeight via TextMetric
   const tNode = scene.flatNodes.find(n => n.type === 'Text');
   assert.equal(tNode.text.style.fontSize, 28);
 });
+
+test('L1Extractor preserves small 11x31 evenodd terminal pills as Vector and LayoutInfer anchors edge-protruding overlays with macro-gutter Grid', () => {
+  // 1) Small 11x31 evenodd hollow pill must remain lossless Vector (not unrounded Box)
+  const pillOuter = 'M2 0H9L11 2V29L9 31H2L0 29V2Z';
+  const pillInner = 'M2 1.5H9L9.5 2V29L9 29.5H2L1.5 29V2Z';
+  const smallPillEl = makeMockEl('path', { id: 'small_pill', 'fill-rule': 'evenodd', d: pillOuter + pillInner, fill: '#FFFFFF' }, [], { left: 10, top: 10, width: 11, height: 31 });
+  smallPillEl.getBBox = () => ({ x: 10, y: 10, width: 11, height: 31 });
+  smallPillEl.getScreenCTM = () => ({ a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 });
+  const tinySvg = {
+    tagName: 'svg',
+    children: [smallPillEl],
+    ownerDocument: {
+      defaultView: {
+        getComputedStyle: () => ({ display: 'block', visibility: 'visible', opacity: '1', fill: '#FFFFFF' }),
+        XMLSerializer: class { serializeToString() { return '<path d="M0 0"/>'; } }
+      }
+    },
+    getAttribute(k) { return k === 'width' ? '100' : k === 'height' ? '60' : null; },
+    getBoundingClientRect() { return { left: 0, top: 0, width: 100, height: 60 }; },
+    querySelectorAll() { return []; },
+    querySelector() { return null; }
+  };
+  const pillScene = L1Extractor.extractL1Scene(tinySvg);
+  const pillNode = pillScene.flatNodes.find(n => n.type !== 'Box' || n.id !== 'root_0');
+  assert.ok(pillNode);
+  assert.equal(pillNode.type, 'Vector');
+
+  // 2) Macro-gutter 2-column battery dashboard + edge-protruding terminal overlays (-3px)
+  const dashScene = {
+    viewport: { x: 0, y: 0, width: 866, height: 368 },
+    assets: {
+      cap: { id: 'cap', kind: 'svg', content: '<svg/>', intrinsicSize: { width: 11, height: 31 } }
+    },
+    flatNodes: [
+      { id: 'panel', type: 'Box', boundingBox: { x: 0, y: 0, width: 866, height: 368 }, style: { fills: [{ type: 'solid', color: { value: '#151926' } }] } },
+      { id: 'hdr', type: 'Text', boundingBox: { x: 24, y: 20, width: 140, height: 24 }, text: { content: '剩余里程与电量', style: { fontSize: 18, fill: { type: 'solid', color: { value: '#FFF' } } } } },
+      { id: 'hdiv', type: 'Divider', boundingBox: { x: 0, y: 68, width: 866, height: 1 }, style: { fills: [{ type: 'solid', color: { value: 'rgba(255,255,255,0.08)' } }] } },
+      { id: 'p1_lbl', type: 'Text', boundingBox: { x: 64, y: 92, width: 22, height: 20 }, text: { content: 'P1', style: { fontSize: 16, fill: { type: 'solid', color: { value: '#9CA3AF' } } } } },
+      { id: 'p2_lbl', type: 'Text', boundingBox: { x: 425, y: 92, width: 22, height: 20 }, text: { content: 'P2', style: { fontSize: 16, fill: { type: 'solid', color: { value: '#9CA3AF' } } } } },
+      { id: 'bat1', type: 'Box', boundingBox: { x: 64, y: 128, width: 213, height: 76 }, style: { fills: [{ type: 'solid', color: { value: '#1E2538' } }] } },
+      { id: 'cap1_l', type: 'Vector', boundingBox: { x: 61, y: 150, width: 11, height: 31 }, media: { assetId: 'cap' } },
+      { id: 'cell1', type: 'Box', boundingBox: { x: 80, y: 136, width: 42, height: 60 }, style: { fills: [{ type: 'solid', color: { value: '#16A34A' } }] } },
+      { id: 'cap1_r', type: 'Vector', boundingBox: { x: 270, y: 150, width: 11, height: 31 }, media: { assetId: 'cap' } },
+      { id: 'bat2', type: 'Box', boundingBox: { x: 425, y: 128, width: 213, height: 76 }, style: { fills: [{ type: 'solid', color: { value: '#1E2538' } }] } },
+      { id: 'cap2_l', type: 'Vector', boundingBox: { x: 422, y: 150, width: 11, height: 31 }, media: { assetId: 'cap' } },
+      { id: 'cell2', type: 'Box', boundingBox: { x: 441, y: 136, width: 42, height: 60 }, style: { fills: [{ type: 'solid', color: { value: '#16A34A' } }] } },
+      { id: 'cap2_r', type: 'Vector', boundingBox: { x: 631, y: 150, width: 11, height: 31 }, media: { assetId: 'cap' } },
+      // Sub-blocks inside each column separated by 140px+ macro gutter but containing dividers + values
+      { id: 'k1', type: 'Text', boundingBox: { x: 64, y: 226, width: 74, height: 18 }, text: { content: '电池SOC剩余', style: { fontSize: 13, fill: { type: 'solid', color: { value: '#9CA3AF' } } } } },
+      { id: 'v1', type: 'Text', boundingBox: { x: 64, y: 256, width: 62, height: 22 }, text: { content: '84.5 %', style: { fontSize: 18, fill: { type: 'solid', color: { value: '#FFF' } } } } },
+      { id: 'd1', type: 'Divider', boundingBox: { x: 173, y: 228, width: 1, height: 50 }, style: { fills: [{ type: 'solid', color: { value: 'rgba(255,255,255,0.12)' } }] } },
+      { id: 'k2', type: 'Text', boundingBox: { x: 188, y: 226, width: 56, height: 18 }, text: { content: '剩余里程', style: { fontSize: 13, fill: { type: 'solid', color: { value: '#9CA3AF' } } } } },
+      { id: 'v2', type: 'Text', boundingBox: { x: 188, y: 256, width: 91, height: 22 }, text: { content: '54.08 km', style: { fontSize: 18, fill: { type: 'solid', color: { value: '#FFF' } } } } },
+      { id: 'k3', type: 'Text', boundingBox: { x: 425, y: 226, width: 74, height: 18 }, text: { content: '电池SOC剩余', style: { fontSize: 13, fill: { type: 'solid', color: { value: '#9CA3AF' } } } } },
+      { id: 'v3', type: 'Text', boundingBox: { x: 425, y: 256, width: 62, height: 22 }, text: { content: '81.3 %', style: { fontSize: 18, fill: { type: 'solid', color: { value: '#FFF' } } } } },
+      { id: 'd2', type: 'Divider', boundingBox: { x: 534, y: 228, width: 1, height: 50 }, style: { fills: [{ type: 'solid', color: { value: 'rgba(255,255,255,0.12)' } }] } },
+      { id: 'k4', type: 'Text', boundingBox: { x: 549, y: 226, width: 56, height: 18 }, text: { content: '剩余里程', style: { fontSize: 13, fill: { type: 'solid', color: { value: '#9CA3AF' } } } } },
+      { id: 'v4', type: 'Text', boundingBox: { x: 549, y: 256, width: 91, height: 22 }, text: { content: '52.03 km', style: { fontSize: 18, fill: { type: 'solid', color: { value: '#FFF' } } } } }
+    ]
+  };
+  const dashDoc = LayoutInfer.buildIR2Document(dashScene);
+  const grid = dashDoc.root.children.find(c => c.type === 'Grid');
+  assert.ok(grid, 'Macro-gutter 2-column dashboard must infer Grid instead of coupled Rows');
+  assert.equal(grid.layout.grid.templateColumns.length, 2);
+
+  const findById = (n, id) => n.id === id ? n : (n.children || []).map(c => findById(c, id)).find(Boolean);
+  const cap1L = findById(dashDoc.root, 'cap1_l');
+  const cap1R = findById(dashDoc.root, 'cap1_r');
+  assert.equal(cap1L.layout.position, 'absolute');
+  assert.equal(cap1L.layout.inset.left, -3);
+  assert.equal(cap1R.layout.position, 'absolute');
+  assert.equal(cap1R.layout.inset.right, -4);
+});

@@ -451,24 +451,18 @@
     for (const it of targets) {
       const bh = Math.max(8, it.box.height || 16);
       const bw = Math.max(8, it.box.width || 32);
-      const targetH = Math.max(44, Math.min(68, Math.round(bh * 3)));
+      const targetH = Math.max(32, Math.min(44, Math.round(bh * 2)));
       const scale = targetH / bh;
       const w = Math.max(12, Math.ceil(bw * scale));
-      const glyphX = 144;
-      const padRight = 36;
-      const padY = 24;
+      const padX = 28;
+      const padY = 12;
 
       const canvas = document.createElement('canvas');
-      canvas.width = Math.max(320, glyphX + w + padRight);
+      canvas.width = Math.max(160, w + padX * 2);
       canvas.height = targetH + padY * 2;
       const ctx = canvas.getContext('2d');
       ctx.fillStyle = '#FFFFFF';
       ctx.fillRect(0, 0, canvas.width, canvas.height);
-
-      ctx.fillStyle = '#000000';
-      ctx.font = `600 ${Math.round(targetH * 0.85)}px "Microsoft YaHei", sans-serif`;
-      ctx.textBaseline = 'middle';
-      ctx.fillText('内容', 16, canvas.height / 2);
 
       // Force opaque black ink for crisp OCR on light/semi-transparent glyphs
       const monoSvg = it.svg
@@ -482,7 +476,7 @@
         await new Promise((resolve, reject) => {
           const img = new Image();
           img.onload = () => {
-            ctx.drawImage(img, glyphX, padY, w, targetH);
+            ctx.drawImage(img, padX, padY, w, targetH);
             URL.revokeObjectURL(url);
             resolve();
           };
@@ -495,7 +489,7 @@
         out.push({
           id: it.id,
           pngBase64: canvas.toDataURL('image/png'),
-          minWordX: glyphX - 14
+          minWordX: 0
         });
       } catch (_) { }
     }
