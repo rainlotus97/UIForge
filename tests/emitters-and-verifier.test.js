@@ -414,4 +414,18 @@ test('SwiftUiEmitter, ComposeEmitter, and HandoffEmitter emit cross-platform cod
   assert.match(handoff, /`proportional`/);
   assert.match(handoff, /`nowrap`/);
   assert.match(handoff, /自动碰撞预警/);
+  assert.match(handoff, /\[原生精确\]/);
+  assert.match(handoff, /原生精确 \| 自动碰撞预警/);
+
+  // ZipBuilder produces valid PKZIP archive containing all entries
+  const ZipBuilder = require('../packages/emitters/zip-builder');
+  const zip = ZipBuilder.buildZip([
+    { name: 'AGENT_HANDOFF.md', data: handoff },
+    { name: 'ground-truth.png', data: new Uint8Array([137, 80, 78, 71]) }
+  ]);
+  assert.equal(zip[0], 0x50); // 'P'
+  assert.equal(zip[1], 0x4b); // 'K'
+  const zipStr = Buffer.from(zip).toString('utf8');
+  assert.ok(zipStr.includes('AGENT_HANDOFF.md'));
+  assert.ok(zipStr.includes('ground-truth.png'));
 });

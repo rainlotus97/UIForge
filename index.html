@@ -11,17 +11,10 @@
     <h2>IR2 跨端 UI 节点树构建与闭环验证工作台 v2.2（SVG → IR2 → HTML / 鸿蒙 ArkUI → 自动化几何与状态验收）</h2>
     <div class="toolbar">
       <input type="file" id="fileInput" accept=".svg" />
-      <select id="selFixture" title="内置基准回归样例">
-        <option value="">加载内置样例...</option>
-        <option value="ship-card.svg">ship-card.svg（暗色毛玻璃+渐变边框+轮廓文字）</option>
-        <option value="collapsible-settings.svg">collapsible-settings.svg（开关+折叠展开+异构间距）</option>
-        <option value="responsive-dashboard.svg">responsive-dashboard.svg（等比Banner+悬浮角标+3列KPI）</option>
-        <option value="horizontal-status-bar.svg">horizontal-status-bar.svg（横向多段状态栏+滤镜+渐变边框）</option>
-      </select>
       <button class="primary" id="btnParse">1. 解析并构建 IR2</button>
       <button id="btnCopyIr">复制当前输出</button>
       <button id="btnDownloadIr">下载 ir2.json</button>
-      <button id="btnExportHandoff" title="导出 AGENT_HANDOFF.md 与带编号标注图 (SoM)">导出交付包</button>
+      <button id="btnExportHandoff" title="导出完整交付包 ZIP（原图PNG + 标注PNG + AGENT_HANDOFF.md + 多端直出代码 + design-ir2.json）">导出交付包 (.zip)</button>
       <span class="sep"></span>
       <label class="ctrl-label">
         适配模式：
@@ -56,7 +49,7 @@
       <button id="btnToggleAdvanced">高级工具 (OCR / KV) ▾</button>
     </div>
     <div id="stateBar" class="state-bar hidden"></div>
-    <div id="status" class="status">粘贴 SVG 源码或选择内置样例后点击「1. 解析并构建 IR2」。轮廓文字默认以无损矢量字形预览，无需手动回填。</div>
+    <div id="status" class="status">上传或粘贴 SVG 源码后点击「1. 解析并构建 IR2」。轮廓文字默认自动识别并支持无损矢量回退。</div>
   </header>
 
   <!-- 可选高级工具抽屉（VLM OCR 回填 & KV 拆分） -->
@@ -194,8 +187,8 @@
   <script src="./packages/emitters/swiftui-emitter.js"></script>
   <script src="./packages/emitters/compose-emitter.js"></script>
   <script src="./packages/emitters/handoff-emitter.js"></script>
+  <script src="./packages/emitters/zip-builder.js"></script>
   <script src="./packages/verifier/diff-engine.js"></script>
-  <script src="./js/fixtures-bundle.js"></script>
   <script src="./js/app.js"></script>
 </body>
 </html>

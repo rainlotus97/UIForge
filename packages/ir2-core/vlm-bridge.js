@@ -14,18 +14,21 @@
 
   const KV_REGEX = /^([^:：]{1,12}[：:])\s*(.*)$/;
 
-  function exportPng(rawSvg, flatNodes, viewport, { annotated = true, filename = 'annotated-for-ocr.png', download = true } = {}) {
+  function exportPng(rawSvg, flatNodes, viewport, { annotated = true, allNodes = false, filename = 'annotated-for-ocr.png', download = true } = {}) {
     let labelsSvg = '';
     if (annotated) {
-      const targets = flatNodes.filter(n => n.type === 'Text' && n.needsOcr);
+      const targets = allNodes
+        ? flatNodes.filter(n => n.type === 'Text' || n.type === 'Vector' || n.type === 'Image')
+        : flatNodes.filter(n => n.type === 'Text' && n.needsOcr);
       labelsSvg = targets.map(n => {
         const b = n.boundingBox;
-        const tagW = n.id.length * 7 + 6;
+        const color = n.type === 'Text' ? '#ff4d4f' : '#16a34a';
+        const tagW = n.id.length * 6.5 + 6;
         const tagY = Math.max(0, b.y - 12);
         return `
-          <rect x="${b.x}" y="${b.y}" width="${b.width}" height="${b.height}" fill="none" stroke="#ff4d4f" stroke-width="1"/>
-          <rect x="${b.x}" y="${tagY}" width="${tagW}" height="12" fill="#ff4d4f"/>
-          <text x="${b.x + 3}" y="${tagY + 9}" font-size="9.5" font-family="monospace" fill="#ffffff">${n.id}</text>
+          <rect x="${b.x}" y="${b.y}" width="${b.width}" height="${b.height}" fill="none" stroke="${color}" stroke-width="1"/>
+          <rect x="${b.x}" y="${tagY}" width="${tagW}" height="12" fill="${color}"/>
+          <text x="${b.x + 3}" y="${tagY + 9}" font-size="9" font-family="monospace" fill="#ffffff">${n.id}</text>
         `;
       }).join('');
     }
@@ -170,6 +173,7 @@
             }
 
             delete node.meta.needsOcr;
+            node.meta.ocrHydrated = true;
             delete node.text.fallbackGlyphAssetId;
             const origH = node.layout.boundingBox?.height || 0;
             const hasExplicitLh = typeof entry === 'object' && entry.lineHeight;

@@ -18,6 +18,7 @@
   const { emitSwiftUI } = ns.SwiftUiEmitter;
   const { emitCompose } = ns.ComposeEmitter;
   const { emitAgentHandoff } = ns.HandoffEmitter;
+  const { buildZip, base64DataUrlToBytes } = ns.ZipBuilder;
   const { measureDomSnapshot, verifyFidelity } = ns.DiffEngine;
 
   const state = {
@@ -33,7 +34,6 @@
 
   const els = {
     fileInput: document.getElementById('fileInput'),
-    selFixture: document.getElementById('selFixture'),
     svgInput: document.getElementById('svgInput'),
     jsonOutput: document.getElementById('jsonOutput'),
     status: document.getElementById('status'),
@@ -385,24 +385,6 @@
     reader.readAsText(file);
   };
 
-  els.selFixture.onchange = () => {
-    const key = els.selFixture.value;
-    if (!key) return;
-    const bundled = ns.BuiltInFixtures && ns.BuiltInFixtures[key];
-    if (bundled) {
-      els.svgInput.value = bundled;
-      runPipeline();
-      return;
-    }
-    fetch(`./fixtures/${key}`)
-      .then(r => r.text())
-      .then(txt => {
-        els.svgInput.value = txt;
-        runPipeline();
-      })
-      .catch(() => setStatus(`加载样例 ${key} 失败。`));
-  };
-
   document.getElementById('btnParse').onclick = runPipeline;
   document.getElementById('btnClear').onclick = () => {
     els.svgInput.value = '';
@@ -431,18 +413,46 @@
     setStatus('已下载完整 design-ir2.json。');
   };
 
-  document.getElementById('btnExportHandoff').onclick = () => {
+  document.getElementById('btnExportHandoff').onclick = async () => {
     if (!state.irDoc || !state.l1Scene) return;
-    const md = emitAgentHandoff(state.irDoc, currentEmitOptions(state.irDoc));
-    const blob = new Blob([md], { type: 'text/markdown;charset=utf-8' });
+    setStatus('正在打包 Agent 交付包 (PNG + 标注图 + 多端代码 + IR2 树)...');
+    const emitOpts = currentEmitOptions(state.irDoc);
+    const md = emitAgentHandoff(state.irDoc, emitOpts);
+    const htmlCode = emitHtmlDocument(state.irDoc, emitOpts);
+    const arkCode = emitArkUI(state.irDoc, emitOpts);
+    const swiftCode = emitSwiftUI(state.irDoc, emitOpts);
+    const composeCode = emitCompose(state.irDoc, emitOpts);
+    const irJson = JSON.stringify(state.irDoc, null, 2);
+
+    const [cleanDataUrl, annotatedDataUrl] = await Promise.all([
+      exportPng(state.rawSvg, state.l1Scene.flatNodes, state.l1Scene.viewport, {
+        annotated: false,
+        download: false
+      }),
+      exportPng(state.rawSvg, state.l1Scene.flatNodes, state.l1Scene.viewport, {
+        annotated: true,
+        allNodes: true,
+        download: false
+      })
+    ]);
+
+    const zipBytes = buildZip([
+      { name: 'ground-truth.png', data: base64DataUrlToBytes(cleanDataUrl) },
+      { name: 'annotated-for-ocr.png', data: base64DataUrlToBytes(annotatedDataUrl) },
+      { name: 'AGENT_HANDOFF.md', data: md },
+      { name: 'design-ir2.json', data: irJson },
+      { name: 'code/index.html', data: htmlCode },
+      { name: 'code/Component.ets', data: arkCode },
+      { name: 'code/Component.swift', data: swiftCode },
+      { name: 'code/Component.kt', data: composeCode }
+    ]);
+
+    const blob = new Blob([zipBytes], { type: 'application/zip' });
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob);
-    a.download = 'AGENT_HANDOFF.md';
+    a.download = 'ir2-agent-handoff.zip';
     a.click();
-    exportPng(state.rawSvg, state.l1Scene.flatNodes, state.l1Scene.viewport, {
-      annotated: true,
-      filename: 'annotated-for-ocr.png'
-    }).then(() => setStatus('已导出 Agent 交付包（AGENT_HANDOFF.md + annotated-for-ocr.png）。'));
+    setStatus('已导出完整交付包 ir2-agent-handoff.zip（含原图PNG、标注PNG、AGENT_HANDOFF.md、4端直出代码、design-ir2.json）。');
   };
 
   document.getElementById('btnExportCleanPng').onclick = () => {

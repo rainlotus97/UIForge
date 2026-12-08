@@ -1000,6 +1000,123 @@
     return [...underlays, ...flowItems, ...topOverlays];
   }
 
+  /**
+   * Compile-time 1:1 coordinate conservation check for inferred Column/Row containers.
+   * Returns false if Flex flow would drift any child by > tol px or clip inside pBox.
+   */
+  function checkFlowConservation(container, pBox, pBorderW = 0, tol = 3.5) {
+    if (!container || (container.type !== 'Column' && container.type !== 'Row')) return true;
+    const flowChildren = (container.children || []).filter(c => c.layout?.position !== 'absolute');
+    if (flowChildren.length === 0) return true;
+
+    const bw = Math.max(0, round(pBorderW));
+    const pad = container.layout.padding || {};
+    const padL = pad.left || 0;
+    const padT = pad.top || 0;
+    const padR = pad.right || 0;
+    const padB = pad.bottom || 0;
+    const contentX = pBox.x + bw + padL;
+    const contentY = pBox.y + bw + padT;
+    const innerW = Math.max(1, pBox.width - bw * 2 - padL - padR);
+    const innerH = Math.max(1, pBox.height - bw * 2 - padT - padB);
+    const gap = container.layout.gap || 0;
+
+    if (container.type === 'Row') {
+      if (container.layout.justifyContent === 'space-between' && flowChildren.length >= 2) {
+        const first = flowChildren[0];
+        const last = flowChildren[flowChildren.length - 1];
+        const fLeft = contentX + (first.layout.margin?.left || 0);
+        const lRight = contentX + innerW - (last.layout.margin?.right || 0) - last.layout.boundingBox.width;
+        if (Math.abs(fLeft - first.layout.boundingBox.x) > tol || Math.abs(lRight - last.layout.boundingBox.x) > tol) {
+          return false;
+        }
+        for (const ch of flowChildren) {
+          const cb = ch.layout.boundingBox;
+          const predY = container.layout.alignItems === 'center'
+            ? contentY + (innerH - cb.height) / 2
+            : container.layout.alignItems === 'end'
+              ? contentY + innerH - cb.height
+              : contentY + (ch.layout.margin?.top || 0);
+          if (Math.abs(predY - cb.y) > tol) return false;
+        }
+        return true;
+      }
+
+      let curX = contentX;
+      for (const ch of flowChildren) {
+        const cb = ch.layout.boundingBox;
+        const mL = ch.layout.margin?.left || 0;
+        const mR = ch.layout.margin?.right || 0;
+        const mT = ch.layout.margin?.top || 0;
+        const predX = curX + mL;
+        const predY = container.layout.alignItems === 'center'
+          ? contentY + (innerH - cb.height) / 2
+          : container.layout.alignItems === 'end'
+            ? contentY + innerH - cb.height
+            : contentY + mT;
+        if (Math.abs(predX - cb.x) > tol || Math.abs(predY - cb.y) > tol) return false;
+        if (container.layout.clipsContent && predX + cb.width > pBox.x + pBox.width + 2) return false;
+        curX = predX + cb.width + mR + gap;
+      }
+      return true;
+    }
+
+    // Column
+    let curY = contentY;
+    for (const ch of flowChildren) {
+      const cb = ch.layout.boundingBox;
+      const mL = ch.layout.margin?.left || 0;
+      const mR = ch.layout.margin?.right || 0;
+      const mT = ch.layout.margin?.top || 0;
+      const mB = ch.layout.margin?.bottom || 0;
+      const predY = curY + mT;
+      const predW = ch.layout.width?.mode === 'fill' ? Math.max(1, innerW - mL - mR) : cb.width;
+      const predX = container.layout.alignItems === 'center'
+        ? contentX + (innerW - predW) / 2
+        : container.layout.alignItems === 'end'
+          ? contentX + innerW - predW - mR
+          : contentX + mL;
+      if (Math.abs(predX - cb.x) > tol || Math.abs(predY - cb.y) > tol) return false;
+      if (container.layout.clipsContent && predY + cb.height > pBox.y + pBox.height + 2) return false;
+      curY = predY + cb.height + mB + gap;
+    }
+    return true;
+  }
+
+  function promoteToExactStack(node, originalChildren, pBox) {
+    node.type = 'Stack';
+    node.layout.width = { mode: 'fixed', value: pBox.width };
+    node.layout.height = { mode: 'fixed', value: pBox.height };
+    node.layout.position = 'relative';
+    delete node.layout.padding;
+    delete node.layout.gap;
+    delete node.layout.alignItems;
+    delete node.layout.justifyContent;
+    delete node.layout.minHeight;
+
+    const ordered = [...originalChildren].sort((a, b) => (a._paintOrder || 0) - (b._paintOrder || 0));
+    ordered.forEach((child, idx) => {
+      const cb = child.layout.boundingBox;
+      delete child.layout.margin;
+      delete child.layout.flexShrink;
+      delete child.layout.flexGrow;
+      if (child.layout.width?.mode === 'fill') {
+        child.layout.width = child.type === 'Text' ? { mode: 'hug' } : { mode: 'fixed', value: cb.width };
+      }
+      if (child.layout.height?.mode === 'fill') {
+        child.layout.height = child.type === 'Text' ? { mode: 'hug' } : { mode: 'fixed', value: cb.height };
+      }
+      child.layout.position = 'absolute';
+      child.layout.inset = {
+        top: round(cb.y - pBox.y),
+        left: round(cb.x - pBox.x)
+      };
+      child.layout.zIndex = idx + 1;
+    });
+    node.children = ordered;
+    return node;
+  }
+
   /** Detect Switch widget pattern */
   function tryRecognizeSwitch(node) {
     const labelHint = `${node.name || ''} ${node.meta?.groupId || ''}`;
@@ -1114,6 +1231,9 @@
         node.layout.justifyContent = leftGap <= rightGap ? 'start' : 'end';
       }
       adaptPillOrButtonSizing(node);
+      if (!isRoot && !checkFlowConservation(node, pBox, pBorderW, 4)) {
+        return promoteToExactStack(node, [...workChildren, ...overlays], pBox);
+      }
       return node;
     }
 
@@ -1251,6 +1371,9 @@
         node.layout.height = { mode: 'hug' };
         node.layout.minHeight = { mode: 'fixed', value: pBox.height };
       }
+      if (!isRoot && !checkFlowConservation(node, pBox, pBorderW, 4)) {
+        return promoteToExactStack(node, [...workChildren, ...overlays], pBox);
+      }
       return node;
     }
 
@@ -1329,6 +1452,9 @@
       }
 
       adaptPillOrButtonSizing(node);
+      if (!isRoot && !checkFlowConservation(node, pBox, pBorderW, 4)) {
+        return promoteToExactStack(node, [...workChildren, ...overlays], pBox);
+      }
       return node;
     }
 
