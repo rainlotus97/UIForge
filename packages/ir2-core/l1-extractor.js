@@ -425,19 +425,27 @@
       : rootSvg?.ownerDocument?.defaultView?.XMLSerializer;
 
     let defsXml = '';
+    const defPieces = [];
+    if (rootSvg) {
+      try {
+        const styleEls = Array.from(rootSvg.querySelectorAll('style') || []);
+        for (const stEl of styleEls) {
+          if (Serializer) defPieces.push(new Serializer().serializeToString(stEl));
+        }
+      } catch (_) { }
+    }
     if (refIds.size > 0 && rootSvg) {
-      const pieces = [];
       for (const id of refIds) {
         try {
           const esc = typeof CSS !== 'undefined' && CSS.escape ? CSS.escape(id) : id.replace(/"/g, '\\"');
           const defEl = rootSvg.querySelector('#' + esc) || rootSvg.querySelector(`[id="${esc}"]`);
           if (defEl && defEl.tagName.toLowerCase() !== 'clippath') {
-            pieces.push(Serializer ? new Serializer().serializeToString(defEl) : defEl.outerHTML || '');
+            defPieces.push(Serializer ? new Serializer().serializeToString(defEl) : defEl.outerHTML || '');
           }
         } catch (_) { }
       }
-      if (pieces.length > 0) defsXml = `<defs>${pieces.join('')}</defs>`;
     }
+    if (defPieces.length > 0) defsXml = `<defs>${defPieces.join('')}</defs>`;
 
     const w = Math.max(0.5, round(box.width, 2));
     const h = Math.max(0.5, round(box.height, 2));

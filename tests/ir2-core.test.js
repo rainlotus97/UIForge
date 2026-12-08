@@ -900,4 +900,14 @@ test('L1Extractor bakes inherited fill onto serialized SVG and skips masked stro
   const vec = scene.flatNodes.find(n => n.type === 'Vector');
   assert.ok(vec);
   assert.match(scene.assets[vec.media.assetId].content, /fill="(white|rgb\(255, 255, 255\))"/);
+
+  // wrapStandaloneSvg preserves <style> blocks (e.g. Adobe Illustrator .st0 classes)
+  const mockStyleEl = { tagName: 'style', outerHTML: '<style>.st0{fill:#38BDF8;}</style>' };
+  const mockSvgWithStyle = {
+    querySelectorAll(sel) { return sel === 'style' ? [mockStyleEl] : []; },
+    querySelector() { return null; },
+    ownerDocument: { defaultView: { XMLSerializer: class { serializeToString(el) { return el.outerHTML || ''; } } } }
+  };
+  const wrappedStyleSvg = L1Extractor.wrapStandaloneSvg('<path class="st0" d="M0 0"/>', { x: 0, y: 0, width: 20, height: 20 }, mockSvgWithStyle, 'svg_st');
+  assert.match(wrappedStyleSvg, /\.st0\{fill:#38BDF8;\}/);
 });
