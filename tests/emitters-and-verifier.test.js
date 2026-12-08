@@ -360,4 +360,31 @@ test('HtmlEmitter and ArkUiEmitter support bounded proportional design-scale mod
   });
   assert.match(arkProp, /private get designScale\(\): number/);
   assert.match(arkProp, /\.scale\(\{ x: this\.designScale, y: this\.designScale, centerX: 0, centerY: 0 \}\)/);
+
+  // Image fill opacity < 1 & proportional ellipsis suppression
+  const imgOpacityDoc = {
+    schemaVersion: '2.2.0',
+    meta: { viewport: { width: 200, height: 80 }, baseUnit: 'px' },
+    assets: { img_bg: { id: 'img_bg', kind: 'png', content: 'data:image/png;base64,AAAA' } },
+    root: {
+      id: 'r',
+      type: 'Row',
+      layout: { boundingBox: { x: 0, y: 0, width: 200, height: 80 }, width: { mode: 'fixed', value: 200 }, height: { mode: 'fixed', value: 80 } },
+      style: { fills: [{ type: 'image', assetId: 'img_bg', opacity: 0.22 }] },
+      meta: { renderMode: 'native' },
+      children: [
+        {
+          id: 't1',
+          type: 'Text',
+          layout: { boundingBox: { x: 10, y: 10, width: 60, height: 20 }, width: { mode: 'hug' }, height: { mode: 'hug' } },
+          text: { content: '管理员', overflowPolicy: { mode: 'ellipsis', maxLines: 1 }, style: { fontSize: 16, fill: { type: 'solid', color: { value: '#111' } } } },
+          meta: { renderMode: 'native' }
+        }
+      ]
+    }
+  };
+  const htmlPropImg = HtmlEmitter.emitHtmlDocument(imgOpacityDoc, { scaleMode: 'proportional' });
+  assert.match(htmlPropImg, /opacity%3D%220\.22%22/);
+  assert.doesNotMatch(htmlPropImg, /text-overflow:ellipsis/);
+  assert.match(htmlPropImg, /white-space:nowrap/);
 });

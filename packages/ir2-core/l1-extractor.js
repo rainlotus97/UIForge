@@ -379,6 +379,21 @@
         clone.setAttribute('opacity', String(round(nextOp, 3)));
       }
     }
+    // Preserve presentation attributes inherited from ancestor <g>/<svg> (e.g. <g fill="white"> or <svg fill="none">)
+    try {
+      const elCs = getComputedStyleSafe(el, rootSvg);
+      if (elCs) {
+        if (!clone.hasAttribute('fill') && elCs.fill && elCs.fill !== 'rgb(0, 0, 0)') {
+          clone.setAttribute('fill', elCs.fill);
+        }
+        if (!clone.hasAttribute('stroke') && elCs.stroke && elCs.stroke !== 'none') {
+          clone.setAttribute('stroke', elCs.stroke);
+        }
+        if (!clone.hasAttribute('stroke-width') && elCs.stroke && elCs.stroke !== 'none' && elCs.strokeWidth) {
+          clone.setAttribute('stroke-width', elCs.strokeWidth);
+        }
+      }
+    } catch (_) { }
     try {
       if (typeof el.getScreenCTM === 'function') {
         const elCtm = el.getScreenCTM();
@@ -1281,6 +1296,16 @@
 
       // 9. Standalone outlined text <path>
       if (tag === 'path' && isOutlinedTextPath(d, box)) {
+        const hasMaskOverlay = Boolean(el.getAttribute('mask')) || (unparsedEffects && unparsedEffects.some(e => /^svgMask:/i.test(e)));
+        if (hasMaskOverlay && flatItems.some(it =>
+          it.type === 'Text' &&
+          Math.abs(it.boundingBox.x - box.x) <= 2 &&
+          Math.abs(it.boundingBox.y - box.y) <= 2 &&
+          Math.abs(it.boundingBox.width - box.width) <= 2 &&
+          Math.abs(it.boundingBox.height - box.height) <= 2
+        )) {
+          return;
+        }
         const id = `T${textIdx++}`;
         const fill = (style && style.fills && style.fills[0]) || { type: 'solid', color: { value: '#FFFFFF' } };
         const estFs = estimateOutlinedFontSize(box, d);

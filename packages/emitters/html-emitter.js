@@ -56,7 +56,12 @@
       return `radial-gradient(${paint.shape || 'circle'} at ${cx}% ${cy}%, ${stops.join(', ')})`;
     }
     if (paint.type === 'image' && assets?.[paint.assetId]?.content) {
-      return `url("${assets[paint.assetId].content}") center / ${paint.objectFit || 'cover'} no-repeat`;
+      let src = assets[paint.assetId].content;
+      if (op < 0.995) {
+        const svgWrap = `<svg xmlns="http://www.w3.org/2000/svg" width="100%" height="100%" preserveAspectRatio="none"><image href="${src}" width="100%" height="100%" preserveAspectRatio="xMidYMid slice" opacity="${op}"/></svg>`;
+        src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svgWrap)}`;
+      }
+      return `url("${src}") center / ${paint.objectFit || 'cover'} no-repeat`;
     }
     return '';
   }
@@ -378,7 +383,7 @@
     return { styles, classes };
   }
 
-  function buildTextCssMap(ts, overflowPolicy, assets) {
+  function buildTextCssMap(ts, overflowPolicy, assets, emitterOpts = {}) {
     const css = {};
     if (!ts) return css;
     if (Array.isArray(ts.fontFamily) && ts.fontFamily.length) {
@@ -408,7 +413,7 @@
     const mode = overflowPolicy?.mode || (ts.maxLines === 1 && ts.textOverflow === 'ellipsis' ? 'ellipsis' : 'wrap');
     const maxLines = overflowPolicy?.maxLines ?? ts.maxLines ?? 0;
 
-    if (mode === 'nowrap') {
+    if (mode === 'nowrap' || (emitterOpts.scaleMode === 'proportional' && mode === 'ellipsis' && maxLines === 1)) {
       css.whiteSpace = 'nowrap';
     } else if (mode === 'ellipsis' && maxLines === 1) {
       css.whiteSpace = 'nowrap';
@@ -650,7 +655,7 @@
           inner = assets[node.text.fallbackGlyphAssetId].content;
         } else {
           const ts = node.text.style;
-          Object.assign(styles, buildTextCssMap(ts, node.text.overflowPolicy, assets));
+          Object.assign(styles, buildTextCssMap(ts, node.text.overflowPolicy, assets, renderOpts));
           if (options.absoluteMode && !String(node.text.content || '').includes('\n')) {
             styles.whiteSpace = 'nowrap';
           }

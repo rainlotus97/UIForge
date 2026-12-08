@@ -857,3 +857,47 @@ test('HtmlEmitter strips baked translate transform, Stack keeps fixed bounds, an
   assert.doesNotMatch(html, /translate\(5px,\s*64px\)/);
   assert.match(html, /white-space:nowrap[^>]*>管理员</);
 });
+
+test('L1Extractor bakes inherited fill onto serialized SVG and skips masked stroke text duplicates', () => {
+  const inheritedPath = makeMockEl('path', { id: 'cb_path', d: 'M0 0H16V16H0Z' }, [], { left: 10, top: 10, width: 16, height: 16 });
+  inheritedPath.getBBox = () => ({ x: 10, y: 10, width: 16, height: 16 });
+  inheritedPath.getScreenCTM = () => ({ a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 });
+  const whiteGroup = makeMockEl('g', { fill: 'white' }, [inheritedPath], { left: 10, top: 10, width: 16, height: 16 });
+
+  const fillText = makeMockEl('path', { id: 't_fill', d: 'M40 10Q45 10 50 15M55 10Q60 15 65 20M70 10H80', fill: '#FFFFFF' }, [], { left: 40, top: 10, width: 40, height: 15 });
+  fillText.getBBox = () => ({ x: 40, y: 10, width: 40, height: 15 });
+  fillText.getScreenCTM = () => ({ a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 });
+  const maskStroke = makeMockEl('path', { id: 't_mask', mask: 'url(#stroke_1)', d: 'M40 10Q45 10 50 15M55 10Q60 15 65 20M70 10H80', fill: '#FFFFFF' }, [], { left: 40, top: 10, width: 40, height: 15 });
+  maskStroke.getBBox = () => ({ x: 40, y: 10, width: 40, height: 15 });
+  maskStroke.getScreenCTM = () => ({ a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 });
+
+  const rootSvg = {
+    tagName: 'svg',
+    children: [whiteGroup, fillText, maskStroke],
+    ownerDocument: {
+      defaultView: {
+        getComputedStyle: (el) => {
+          if (el === inheritedPath) return { display: 'block', visibility: 'visible', opacity: '1', fill: 'rgb(255, 255, 255)', stroke: 'none' };
+          return { display: 'block', visibility: 'visible', opacity: '1', fill: '#FFFFFF', stroke: 'none' };
+        },
+        XMLSerializer: class {
+          serializeToString(node) {
+            const f = node.getAttribute?.('fill');
+            return `<path${f ? ` fill="${f}"` : ''} d="M0 0"/>`;
+          }
+        }
+      }
+    },
+    getAttribute(k) { return k === 'width' ? '120' : k === 'height' ? '40' : null; },
+    getBoundingClientRect() { return { left: 0, top: 0, width: 120, height: 40 }; },
+    querySelectorAll() { return []; },
+    querySelector() { return null; }
+  };
+
+  const scene = L1Extractor.extractL1Scene(rootSvg);
+  const textNodes = scene.flatNodes.filter(n => n.type === 'Text');
+  assert.equal(textNodes.length, 1);
+  const vec = scene.flatNodes.find(n => n.type === 'Vector');
+  assert.ok(vec);
+  assert.match(scene.assets[vec.media.assetId].content, /fill="(white|rgb\(255, 255, 255\))"/);
+});

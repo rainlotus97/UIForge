@@ -261,8 +261,8 @@
     let right = Math.max(0, round((parentBox.x + parentBox.width) - (u.x + u.width)) - bw);
     const bottom = Math.max(0, round((parentBox.y + parentBox.height) - (u.y + u.height)) - bw);
     const left = Math.max(0, round(u.x - parentBox.x) - bw);
-    // Clamp inflated right padding for left-aligned cards so text doesn't falsely wrap
-    if (left > 0 && left <= 28 && right > left * 2 && right > 24) {
+    // Clamp inflated right padding for left-aligned cards/buttons so text doesn't falsely wrap or clip
+    if (left > 0 && left <= 40 && right >= left * 1.6 && right > 24) {
       right = left;
     }
     if (top === 0 && right === 0 && bottom === 0 && left === 0) return undefined;
