@@ -14,6 +14,7 @@
   const { normalizeColor, deepClone, escapeXml } = Utils;
 
   const BASE_EMITTER_CSS = `
+.ir2-root { font-family: "PingFang SC", "HarmonyOS Sans SC", "Microsoft YaHei", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
 .ir2-root, .ir2-root * { box-sizing: border-box; }
 .ir2-grad-border { position: relative; }
 .ir2-grad-border::before {
@@ -646,7 +647,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>IR2 Rendered Output</title>
   <style>
-    html, body { margin: 0; padding: 0; background: ${options.background || 'transparent'}; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+    html, body { margin: 0; padding: 0; background: ${options.background || 'transparent'}; font-family: "PingFang SC", "HarmonyOS Sans SC", "Microsoft YaHei", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
     ${BASE_EMITTER_CSS}
   </style>
 </head>

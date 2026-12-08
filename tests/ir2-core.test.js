@@ -658,3 +658,41 @@ test('LocalOcr normalizes Windows CJK spacing, decimal middle dots, and sibling 
   const ctx = LocalOcr.reconcileContextualTokens({ T1: 'PI', T2: 'P2', T3: '84.5 %', T4: '81 3 %' });
   assert.deepEqual(ctx, { T1: 'P1', T2: 'P2', T3: '84.5 %', T4: '81.3 %' });
 });
+
+test('VlmBridge.fitTextMetricsSync fits exact fontSize/fontWeight via TextMetrics + ink density and L1Extractor scales native <text> by CTM', () => {
+  // Lowercase x-height text "ac" rendered at 20px has ink height 10.4px (naive estimation gives 14px!)
+  const fit = VlmBridge.fitTextMetricsSync(
+    (fs) => ({ actualBoundingBoxAscent: fs * 0.52, actualBoundingBoxDescent: 0, width: fs * 1.1 }),
+    'ac',
+    { width: 22, height: 10.4 },
+    (fs, fw) => ({
+      mh: fs * 0.52,
+      mw: fs * 1.1,
+      density: fw >= 600 ? 0.44 : 0.29
+    }),
+    0.435
+  );
+  assert.equal(fit.fontSize, 20);
+  assert.equal(fit.fontWeight, 600);
+
+  // Scaled native <text font-size="14"> inside 2x viewBox/CTM should scale to 28px CSS px
+  const textEl = makeMockEl('text', { x: '10', y: '24', fill: '#FFFFFF', 'font-size': '14' }, [], { left: 20, top: 20, width: 80, height: 32 }, 'Scaled');
+  textEl.getScreenCTM = () => ({ a: 2, b: 0, c: 0, d: 2, e: 0, f: 0 });
+  const rootSvg = {
+    tagName: 'svg',
+    children: [textEl],
+    ownerDocument: {
+      defaultView: {
+        getComputedStyle: () => ({ display: 'block', visibility: 'visible', opacity: '1', fill: '#FFFFFF', fontSize: '14px' }),
+        XMLSerializer: class { serializeToString() { return ''; } }
+      }
+    },
+    getAttribute(k) { return k === 'width' ? '400' : k === 'height' ? '200' : null; },
+    getBoundingClientRect() { return { left: 0, top: 0, width: 400, height: 200 }; },
+    querySelectorAll() { return []; },
+    querySelector() { return null; }
+  };
+  const scene = L1Extractor.extractL1Scene(rootSvg);
+  const tNode = scene.flatNodes.find(n => n.type === 'Text');
+  assert.equal(tNode.text.style.fontSize, 28);
+});

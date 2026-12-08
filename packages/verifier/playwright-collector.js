@@ -63,7 +63,10 @@ async function parseSvgAndCaptureGroundTruth(browser, svgXml, sourcePlatform = '
     if (crops.length > 0) {
       const ocrRes = await recognizeGlyphCrops(crops);
       if (ocrRes.texts && Object.keys(ocrRes.texts).length > 0) {
-        irDoc = applyVlmPatch(irDoc, ocrRes.texts).doc;
+        const calibrated = await page.evaluate(async ({ doc, texts }) => {
+          return await window.IR2.VlmBridge.calibrateOutlinedTextTypography(doc, texts);
+        }, { doc: irDoc, texts: ocrRes.texts });
+        irDoc = applyVlmPatch(irDoc, calibrated).doc;
       }
     }
 

@@ -9,6 +9,7 @@
     buildVlmPrompt,
     applyVlmPatch,
     renderOcrGlyphCrops,
+    calibrateOutlinedTextTypography,
     transformKeyValueFields,
     applyStressTestTexts
   } = ns.VlmBridge;
@@ -277,11 +278,13 @@
         const texts = data && data.texts ? data.texts : {};
         const recognizedKeys = Object.keys(texts);
         if (recognizedKeys.length > 0) {
-          const { doc, updatedCount } = applyVlmPatch(state.hydratedIrDoc, texts);
+          const calibrated = await calibrateOutlinedTextTypography(state.hydratedIrDoc, texts);
+          if (runToken !== state.parseToken) return;
+          const { doc, updatedCount } = applyVlmPatch(state.hydratedIrDoc, calibrated);
           state.hydratedIrDoc = doc;
           recomputeAndRender();
           const st2 = validateIR2(state.irDoc).stats;
-          setStatus(`IR2 v2.2 构建完成（来源：${platform}）：已自动识别 ${updatedCount}/${crops.length} 处转曲文案为原生文本，${st2.gridNodes} Grid、${st2.assetCount} 资产、${st2.tokenCount} Tokens。`);
+          setStatus(`IR2 v2.2 构建完成（来源：${platform}）：已自动识别 ${updatedCount}/${crops.length} 处转曲文案并精确拟合字号/字重，${st2.gridNodes} Grid、${st2.assetCount} 资产、${st2.tokenCount} Tokens。`);
         }
         return;
       } catch (_) { }
@@ -415,14 +418,15 @@
     setStatus('已根据当前待回填 ID 填入示例映射。');
   };
 
-  document.getElementById('btnApplyPatch').onclick = () => {
+  document.getElementById('btnApplyPatch').onclick = async () => {
     if (!state.hydratedIrDoc) {
       setStatus('请先解析 SVG 生成 IR2，再执行回填。');
       return;
     }
     try {
       const patch = JSON.parse(els.patchInput.value.trim());
-      const { doc, updatedCount } = applyVlmPatch(state.hydratedIrDoc, patch);
+      const calibrated = await calibrateOutlinedTextTypography(state.hydratedIrDoc, patch);
+      const { doc, updatedCount } = applyVlmPatch(state.hydratedIrDoc, calibrated);
       state.hydratedIrDoc = doc;
       recomputeAndRender();
       setStatus(`VLM 回填完成：已更新 ${updatedCount} 个节点。`);

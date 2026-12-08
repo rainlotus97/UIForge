@@ -515,10 +515,33 @@
     return undefined;
   }
 
+  function getCssFontScale(el, rootSvg) {
+    try {
+      if (typeof el.getScreenCTM === 'function') {
+        const m = el.getScreenCTM();
+        if (m) {
+          const sy = Math.hypot(m.c, m.d);
+          if (Number.isFinite(sy) && sy > 0.01) return sy;
+        }
+      }
+      const vbRaw = rootSvg && rootSvg.getAttribute && rootSvg.getAttribute('viewBox');
+      if (vbRaw && rootSvg.getBoundingClientRect) {
+        const vb = vbRaw.trim().split(/[\s,]+/).map(Number);
+        const rr = rootSvg.getBoundingClientRect();
+        if (vb.length === 4 && vb[3] > 0 && rr.height > 0) {
+          return rr.height / vb[3];
+        }
+      }
+    } catch (_) { }
+    return 1;
+  }
+
   function extractTextWithTspans(el, cs, rootSvg, assets, inheritedCtx) {
     const tspans = collectLeafTextSpans(el);
+    const fontScale = getCssFontScale(el, rootSvg);
     const baseFill = resolveFillPaint(el, cs, rootSvg, assets) || { type: 'solid', color: { value: '#FFFFFF' } };
-    const baseFontSize = round(parseFloat(el.getAttribute('font-size') || cs.fontSize || '14'));
+    const rawFs = parseFloat(el.getAttribute('font-size') || cs.fontSize || '14');
+    const baseFontSize = round((Number.isFinite(rawFs) ? rawFs : 14) * fontScale, 1);
     const fwRaw = el.getAttribute('font-weight') || cs.fontWeight || '400';
     const baseFw = Number.isFinite(parseInt(fwRaw, 10)) ? parseInt(fwRaw, 10) : (fwRaw === 'bold' ? 700 : 400);
     const baseFontFamily = (el.getAttribute('font-family') || cs.fontFamily || '')
@@ -526,7 +549,7 @@
       : undefined;
     const textAlign = mapTextAnchorToAlign(el.getAttribute('text-anchor') || cs.textAnchor);
     const letterSpacingRaw = el.getAttribute('letter-spacing') || (cs.letterSpacing && cs.letterSpacing !== 'normal' ? cs.letterSpacing : '');
-    const letterSpacing = letterSpacingRaw ? round(parseFloat(letterSpacingRaw), 2) : 0;
+    const letterSpacing = letterSpacingRaw ? round(parseFloat(letterSpacingRaw) * fontScale, 2) : 0;
     const fontStyle = el.getAttribute('font-style') || cs.fontStyle;
     const textDecoration = el.getAttribute('text-decoration') || cs.textDecoration;
 
@@ -565,7 +588,7 @@
       if (!partText) continue;
 
       const tsY = ts.getAttribute('y') !== null ? parseFloat(ts.getAttribute('y')) : null;
-      const tsDy = parseSvgOffsetPx(ts.getAttribute('dy'), baseFontSize) || 0;
+      const tsDy = parseSvgOffsetPx(ts.getAttribute('dy'), rawFs || 14) || 0;
       const needsNewline = idx > 0 && ((tsY !== null && prevY !== null && tsY > prevY + 2) || tsDy > 2);
       if (tsY !== null) prevY = tsY;
       if (needsNewline) {
@@ -577,7 +600,10 @@
       if (tsFill) styleOverride.fill = tsFill;
 
       const tsFs = ts.getAttribute('font-size');
-      if (tsFs) styleOverride.fontSize = round(parseFloat(tsFs));
+      if (tsFs) {
+        const tsScale = getCssFontScale(ts, rootSvg);
+        styleOverride.fontSize = round(parseFloat(tsFs) * tsScale, 1);
+      }
 
       const tsFw = ts.getAttribute('font-weight');
       if (tsFw) {

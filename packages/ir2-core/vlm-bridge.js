@@ -144,6 +144,7 @@
             if (typeof entry === 'object') {
               if (entry.fontWeight) node.text.style.fontWeight = entry.fontWeight;
               if (entry.fontSize) node.text.style.fontSize = entry.fontSize;
+              if (entry.lineHeight) node.text.style.lineHeight = entry.lineHeight;
               if (entry.overflowPolicy) {
                 node.text.overflowPolicy = entry.overflowPolicy;
                 if (entry.overflowPolicy.mode === 'ellipsis') {
@@ -171,7 +172,8 @@
             delete node.meta.needsOcr;
             delete node.text.fallbackGlyphAssetId;
             const origH = node.layout.boundingBox?.height || 0;
-            if (origH > 0 && typeof entry !== 'object') {
+            const hasExplicitLh = typeof entry === 'object' && entry.lineHeight;
+            if (!hasExplicitLh && origH > 0 && !newText.includes('\n')) {
               node.text.style.lineHeight = { value: round(Math.max(origH, origH + 1), 1), unit: 'px' };
             }
             node.layout.width = { mode: 'hug' };
@@ -500,12 +502,187 @@
     return out;
   }
 
+  /**
+   * Fit exact integer fontSize & fontWeight for a known string against its SVG glyph box
+   * using real TextMetrics (no snap-table or magic ratio estimation).
+   */
+  function fitTextMetricsSync(measureFn, text, targetBox, inkDensityProbeFn = null, svgDensity = null) {
+    const tw = Math.max(1, targetBox?.width || 16);
+    const th = Math.max(1, targetBox?.height || 14);
+    const lines = String(text || '').split('\n').filter(Boolean);
+    const sampleLine = lines.reduce((a, b) => (b.length > a.length ? b : a), text || 'A');
+    const lineCount = Math.max(1, lines.length);
+    const singleTargetH = th / lineCount;
+
+    const minFs = Math.max(8, Math.floor(singleTargetH * 0.65));
+    const maxFs = Math.min(120, Math.ceil(singleTargetH * 2.5));
+    const candidates = [];
+
+    for (let fs = minFs; fs <= maxFs; fs++) {
+      const tm = measureFn(fs, 400, sampleLine);
+      if (!tm) continue;
+      const mh = Math.max(1, (tm.actualBoundingBoxAscent || 0) + (tm.actualBoundingBoxDescent || 0));
+      const mw = Math.max(1, (tm.actualBoundingBoxLeft || 0) + (tm.actualBoundingBoxRight || tm.width || 0));
+      const hErr = Math.abs(mh - singleTargetH) / singleTargetH;
+      const wErr = Math.abs(mw - tw) / tw;
+      if (hErr <= 0.30) {
+        candidates.push({ fs, mh, mw, hErr, wErr, score: hErr * 1.6 + wErr * 2.8 });
+      }
+    }
+
+    if (candidates.length === 0) {
+      return { fontSize: Math.max(10, round(singleTargetH)), fontWeight: 400, lineHeight: { value: round(th + 0.5, 1), unit: 'px' } };
+    }
+
+    candidates.sort((a, b) => a.score - b.score);
+    const bestGeo = candidates[0];
+    let best = { fontSize: bestGeo.fs, fontWeight: 400, mh: bestGeo.mh, score: bestGeo.score };
+
+    if (typeof inkDensityProbeFn === 'function' && svgDensity !== null) {
+      const topFs = candidates.slice(0, 2).filter(c => c.score <= bestGeo.score + 0.04);
+      let bestCombined = Infinity;
+      for (const cand of topFs) {
+        for (const fw of [400, 500, 600, 700]) {
+          const probe = inkDensityProbeFn(cand.fs, fw, sampleLine);
+          if (!probe) continue;
+          const hErr = Math.abs(probe.mh - singleTargetH) / singleTargetH;
+          const wErr = Math.abs(probe.mw - tw) / tw;
+          const dErr = Math.abs(probe.density - svgDensity);
+          const total = hErr * 1.6 + wErr * 2.8 + dErr * 1.2;
+          if (total < bestCombined) {
+            bestCombined = total;
+            best = { fontSize: cand.fs, fontWeight: fw, mh: probe.mh, score: total };
+          }
+        }
+      }
+    }
+
+    const fitLineH = lineCount === 1
+      ? round(Math.max(th, Math.min(th + 1.5, best.mh + 0.5)), 1)
+      : round(Math.max(singleTargetH, best.mh * 1.15), 1);
+
+    return {
+      fontSize: best.fontSize,
+      fontWeight: best.fontWeight,
+      lineHeight: { value: fitLineH, unit: 'px' }
+    };
+  }
+
+  /**
+   * Calibrate exact fontSize / fontWeight / lineHeight for outlined-text nodes once their strings are known.
+   * Returns an enriched patch map ready for applyVlmPatch().
+   */
+  async function calibrateOutlinedTextTypography(irDoc, patchObj) {
+    if (!patchObj || typeof patchObj !== 'object') return patchObj;
+    const textMap = patchObj.texts && typeof patchObj.texts === 'object' ? patchObj.texts : patchObj;
+    const enriched = deepClone(textMap);
+    if (typeof document === 'undefined' || !irDoc?.root) return enriched;
+
+    const nodesById = new Map();
+    function collect(node) {
+      nodesById.set(node.id, node);
+      if (node.children) node.children.forEach(collect);
+    }
+    collect(irDoc.root);
+
+    const canvas = document.createElement('canvas');
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    if (!ctx) return enriched;
+
+    const defaultStack = '"PingFang SC", "HarmonyOS Sans SC", "Microsoft YaHei", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+
+    for (const [id, entry] of Object.entries(enriched)) {
+      const node = nodesById.get(id);
+      if (!node || node.type !== 'Text') continue;
+      if (typeof entry === 'object' && entry.fontSize) continue; // Respect explicit caller override
+
+      const textStr = typeof entry === 'string' ? entry : entry?.content;
+      if (typeof textStr !== 'string' || !textStr.trim()) continue;
+
+      const assetId = node.text?.fallbackGlyphAssetId;
+      const asset = assetId ? irDoc.assets?.[assetId] : null;
+      const targetBox = asset?.intrinsicSize || node.layout?.boundingBox;
+      if (!targetBox || targetBox.width <= 0 || targetBox.height <= 0) continue;
+
+      const fam = node.text?.style?.fontFamily?.length
+        ? node.text.style.fontFamily.join(', ')
+        : defaultStack;
+
+      let svgDensity = null;
+      if (asset?.content) {
+        try {
+          const w2 = Math.max(20, Math.round(targetBox.width * 2));
+          const h2 = Math.max(20, Math.round(targetBox.height * 2));
+          canvas.width = w2;
+          canvas.height = h2;
+          ctx.clearRect(0, 0, w2, h2);
+          const monoSvg = asset.content
+            .replace(/fill="(?!none)[^"]*"/gi, 'fill="#000000"')
+            .replace(/fill-opacity="[^"]*"/gi, 'fill-opacity="1"')
+            .replace(/opacity="[^"]*"/gi, 'opacity="1"');
+          const url = URL.createObjectURL(new Blob([monoSvg], { type: 'image/svg+xml;charset=utf-8' }));
+          await new Promise((res, rej) => {
+            const img = new Image();
+            img.onload = () => { ctx.drawImage(img, 0, 0, w2, h2); URL.revokeObjectURL(url); res(); };
+            img.onerror = (err) => { URL.revokeObjectURL(url); rej(err); };
+            img.src = url;
+          });
+          const data = ctx.getImageData(0, 0, w2, h2).data;
+          let sumAlpha = 0;
+          for (let k = 3; k < data.length; k += 4) sumAlpha += data[k];
+          svgDensity = sumAlpha / (w2 * h2 * 255);
+        } catch (_) {
+          svgDensity = null;
+        }
+      }
+
+      const measureFn = (fs, fw, str) => {
+        ctx.font = `${fw} ${fs}px ${fam}`;
+        return ctx.measureText(str);
+      };
+
+      const densityProbeFn = (fs, fw, str) => {
+        ctx.font = `${fw} ${fs * 2}px ${fam}`;
+        const tm = ctx.measureText(str);
+        const cw = Math.max(20, Math.ceil((tm.actualBoundingBoxLeft || 0) + (tm.actualBoundingBoxRight || tm.width || 20)));
+        const ch = Math.max(20, Math.ceil((tm.actualBoundingBoxAscent || fs * 1.5) + (tm.actualBoundingBoxDescent || 0)));
+        canvas.width = cw;
+        canvas.height = ch;
+        ctx.clearRect(0, 0, cw, ch);
+        ctx.fillStyle = '#000000';
+        ctx.font = `${fw} ${fs * 2}px ${fam}`;
+        ctx.textBaseline = 'alphabetic';
+        ctx.fillText(str, tm.actualBoundingBoxLeft || 0, tm.actualBoundingBoxAscent || fs * 1.5);
+        const cd = ctx.getImageData(0, 0, cw, ch).data;
+        let cInk = 0;
+        for (let k = 3; k < cd.length; k += 4) cInk += cd[k];
+        return {
+          mh: ch / 2,
+          mw: cw / 2,
+          density: cInk / (cw * ch * 255)
+        };
+      };
+
+      const fitted = fitTextMetricsSync(measureFn, textStr, targetBox, densityProbeFn, svgDensity);
+      enriched[id] = {
+        ...(typeof entry === 'object' ? entry : { content: textStr }),
+        fontSize: fitted.fontSize,
+        fontWeight: fitted.fontWeight,
+        lineHeight: fitted.lineHeight
+      };
+    }
+
+    return enriched;
+  }
+
   return {
     exportPng,
     buildCompactManifest,
     buildVlmPrompt,
     applyVlmPatch,
     renderOcrGlyphCrops,
+    fitTextMetricsSync,
+    calibrateOutlinedTextTypography,
     transformKeyValueFields,
     applyStressTestTexts,
     diffStatesFromIR
