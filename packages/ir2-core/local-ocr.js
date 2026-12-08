@@ -7,8 +7,10 @@ const { promisify } = require('util');
 const execFileAsync = promisify(execFile);
 
 const OCR_PS_SCRIPT = `
-param([string]$Dir, [string]$LangTag)
+param([string]$Dir, [string]$LangTag, [string]$OutJsonPath)
 $ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+$OutputEncoding = [System.Text.Encoding]::UTF8
 Add-Type -AssemblyName System.Runtime.WindowsRuntime
 [Windows.Media.Ocr.OcrEngine, Windows.Foundation, ContentType=WindowsRuntime] | Out-Null
 [Windows.Graphics.Imaging.BitmapDecoder, Windows.Foundation, ContentType=WindowsRuntime] | Out-Null
@@ -31,7 +33,7 @@ if (-not $engine) {
   $engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages()
 }
 if (-not $engine) {
-  Write-Output '{}'
+  [System.IO.File]::WriteAllText($OutJsonPath, '{}', (New-Object System.Text.UTF8Encoding($false)))
   exit 0
 }
 
@@ -54,7 +56,9 @@ Get-ChildItem -Path $Dir -Filter *.png | ForEach-Object {
     $stream.Dispose()
   }
 }
-ConvertTo-Json -InputObject $resMap -Depth 6 -Compress
+$jsonStr = ConvertTo-Json -InputObject $resMap -Depth 6 -Compress
+if (-not $jsonStr) { $jsonStr = '{}' }
+[System.IO.File]::WriteAllText($OutJsonPath, $jsonStr, (New-Object System.Text.UTF8Encoding($false)))
 `.trim();
 
 /**
@@ -145,15 +149,17 @@ async function recognizeGlyphCrops(items, options = {}) {
     if (metaById.size === 0) return { texts: {}, supported: true };
 
     const psPath = path.join(tmpDir, 'run-ocr.ps1');
+    const outJsonPath = path.join(tmpDir, 'ocr-result.json');
     fs.writeFileSync(psPath, OCR_PS_SCRIPT, 'utf8');
 
-    const { stdout } = await execFileAsync(
+    await execFileAsync(
       'powershell',
-      ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', psPath, tmpDir, langTag],
+      ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', psPath, tmpDir, langTag, outJsonPath],
       { encoding: 'utf8', maxBuffer: 4 * 1024 * 1024, timeout: 15000 }
     );
 
-    const parsed = JSON.parse((stdout || '{}').trim() || '{}');
+    const rawJson = fs.existsSync(outJsonPath) ? fs.readFileSync(outJsonPath, 'utf8') : '{}';
+    const parsed = JSON.parse((rawJson || '{}').trim() || '{}');
     const texts = {};
     for (const [safeId, info] of metaById.entries()) {
       const cleaned = cleanRecognizedText(parsed[safeId], info.minWordX);
