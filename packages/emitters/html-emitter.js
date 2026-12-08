@@ -267,7 +267,8 @@
       if (isRoot) {
         const targetW = viewportWidth || bb.width;
         styles.width = `${targetW}px`;
-        if (L.minHeight) styles.minHeight = dimToCss(L.minHeight);
+        if (L.height?.mode === 'fixed') styles.height = dimToCss(L.height);
+        else if (L.minHeight) styles.minHeight = dimToCss(L.minHeight);
       } else {
         if (L.width) {
           if (L.width.mode === 'fill') {
@@ -644,6 +645,9 @@
         } else {
           const ts = node.text.style;
           Object.assign(styles, buildTextCssMap(ts, node.text.overflowPolicy, assets));
+          if (options.absoluteMode && !String(node.text.content || '').includes('\n')) {
+            styles.whiteSpace = 'nowrap';
+          }
           if (Array.isArray(node.text.spans) && node.text.spans.length > 0) {
             inner = node.text.spans.map(sp => {
               const sCss = styleMapToInlineCss(buildTextCssMap({ ...ts, ...(sp.styleOverride || {}) }, { mode: 'wrap' }, assets));

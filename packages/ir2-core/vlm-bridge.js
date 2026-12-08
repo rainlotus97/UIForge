@@ -176,6 +176,13 @@
             if (!hasExplicitLh && origH > 0 && !newText.includes('\n')) {
               node.text.style.lineHeight = { value: round(Math.max(origH, origH + 1), 1), unit: 'px' };
             }
+            const fsNow = node.text.style.fontSize || 14;
+            const isSingleLineGlyph = !newText.includes('\n') && (origH <= 0 || origH <= fsNow * 1.85);
+            if (!node.text.overflowPolicy && isSingleLineGlyph && newText.length <= 24) {
+              node.text.overflowPolicy = { mode: 'ellipsis', maxLines: 1 };
+              node.text.style.maxLines = 1;
+              node.text.style.textOverflow = 'ellipsis';
+            }
             node.layout.width = { mode: 'hug' };
             node.layout.height = { mode: 'hug' };
             updatedCount++;
@@ -542,7 +549,8 @@
           const hErr = Math.abs(probe.mh - singleTargetH) / singleTargetH;
           const wErr = Math.abs(probe.mw - tw) / tw;
           const dErr = Math.abs(probe.density - svgDensity);
-          const total = hErr * 1.6 + wErr * 2.8 + dErr * 1.2;
+          const fwPrior = fw === 400 ? 0 : (fw >= 600 ? 0.025 : 0.01);
+          const total = hErr * 1.4 + wErr * 1.2 + dErr * 2.6 + fwPrior;
           if (total < bestCombined) {
             bestCombined = total;
             best = { fontSize: cand.fs, fontWeight: fw, mh: probe.mh, score: total };

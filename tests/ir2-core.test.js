@@ -769,3 +769,55 @@ test('L1Extractor preserves small 11x31 evenodd terminal pills as Vector and Lay
   assert.equal(cap1R.layout.position, 'absolute');
   assert.equal(cap1R.layout.inset.right, -4);
 });
+
+test('applyVlmPatch prevents single-line OCR text wrapping, preserves regular fontWeight, and root overflow becomes fixed Scroll', () => {
+  const VlmBridge = require('../packages/ir2-core/vlm-bridge');
+  const HtmlEmitter = require('../packages/emitters/html-emitter');
+  const doc0 = LayoutInfer.buildIR2Document({
+    viewport: { x: 0, y: 0, width: 380, height: 140 },
+    assets: {
+      g1: { id: 'g1', kind: 'svg', content: '<svg/>', intrinsicSize: { width: 96, height: 18 } },
+      g2: { id: 'g2', kind: 'svg', content: '<svg/>', intrinsicSize: { width: 32, height: 18 } }
+    },
+    flatNodes: [
+      { id: 'card', type: 'Box', boundingBox: { x: 0, y: 0, width: 380, height: 140 }, style: { fills: [{ type: 'solid', color: { value: '#151926' } }] } },
+      { id: 'lbl', type: 'Text', needsOcr: true, boundingBox: { x: 20, y: 20, width: 96, height: 18 }, text: { content: '[T1]', fallbackGlyphAssetId: 'g1', style: { fontSize: 14, fill: { type: 'solid', color: { value: '#FFF' } } } } },
+      { id: 'pill', type: 'Box', boundingBox: { x: 160, y: 16, width: 196, height: 26 }, style: { fills: [{ type: 'solid', color: { value: '#262B3D' } }] } },
+      { id: 'val', type: 'Text', needsOcr: true, boundingBox: { x: 172, y: 20, width: 26, height: 18 }, text: { content: '[T2]', fallbackGlyphAssetId: 'g2', style: { fontSize: 14, fill: { type: 'solid', color: { value: '#FFF' } } } } },
+      { id: 'unit', type: 'Text', needsOcr: true, boundingBox: { x: 312, y: 20, width: 32, height: 18 }, text: { content: '[T3]', fallbackGlyphAssetId: 'g2', style: { fontSize: 14, fill: { type: 'solid', color: { value: '#9CA3AF' } } } } },
+      // Item clipped below SVG viewport height=140
+      { id: 'clipped_row', type: 'Text', boundingBox: { x: 20, y: 152, width: 60, height: 18 }, text: { content: '急停', style: { fontSize: 14, fill: { type: 'solid', color: { value: '#FFF' } } } } }
+    ]
+  });
+
+  assert.equal(doc0.root.type, 'Scroll');
+  assert.equal(doc0.root.layout.height.mode, 'fixed');
+  assert.equal(doc0.root.layout.height.value, 140);
+
+  const { doc } = VlmBridge.applyVlmPatch(doc0, {
+    lbl: '预控电流(Arms)',
+    val: '400',
+    unit: 'Arms'
+  });
+  const htmlFlow = HtmlEmitter.emitHtmlDocument(doc);
+  const htmlAbs = HtmlEmitter.emitHtmlDocument(doc, { absoluteMode: true });
+  assert.match(htmlFlow, /height:140px/);
+  assert.match(htmlFlow, /overflow-y:auto/);
+  assert.match(htmlFlow, /white-space:nowrap[^>]*>400</);
+  assert.match(htmlFlow, /white-space:nowrap[^>]*>Arms</);
+  assert.match(htmlAbs, /white-space:nowrap[^>]*>预控电流\(Arms\)</);
+
+  // Regular 400 text should stay 400 even when bold width is slightly closer
+  const regFit = VlmBridge.fitTextMetricsSync(
+    (fs) => ({ actualBoundingBoxAscent: fs * 0.85, actualBoundingBoxDescent: fs * 0.15, width: fs * 4 }),
+    '400',
+    { width: 57, height: 14 },
+    (fs, fw) => ({
+      mh: fs,
+      mw: fw >= 600 ? fs * 4.08 : fs * 4.0,
+      density: fw >= 600 ? 0.38 : 0.23
+    }),
+    0.225
+  );
+  assert.equal(regFit.fontWeight, 400);
+});

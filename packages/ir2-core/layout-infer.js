@@ -168,17 +168,17 @@
             bestArea = candArea;
           }
         }
-        // Fallback for clipped scrollable items overflowing bottom/right of their clip container
-        if (bestParent === root && node._clipBox && !node.meta?.isDecoration) {
-          const clipHost = containers.find(
-            cand => cand !== node && cand !== root && boxesMatch(cand.layout.boundingBox, node._clipBox, 6)
-          );
+        // Fallback for clipped scrollable items overflowing bottom/right of their clip container or viewport-sized mainCard
+        if (bestParent === root && !node.meta?.isDecoration) {
+          const clipHost = node._clipBox
+            ? containers.find(cand => cand !== node && cand !== root && boxesMatch(cand.layout.boundingBox, node._clipBox, 6))
+            : containers.find(cand => cand !== node && cand !== root && boxesMatch(cand.layout.boundingBox, viewport, 4));
           if (clipHost) {
             const cb = clipHost.layout.boundingBox;
             const nb = node.layout.boundingBox;
             const fitsXForVScroll = nb.x >= cb.x - 4 && nb.x + nb.width <= cb.x + cb.width + 6 && nb.y >= cb.y - 4;
             const fitsYForHScroll = nb.y >= cb.y - 4 && nb.y + nb.height <= cb.y + cb.height + 6 && nb.x >= cb.x - 4;
-            if (fitsXForVScroll || fitsYForHScroll) {
+            if (fitsXForVScroll || (node._clipBox && fitsYForHScroll)) {
               bestParent = clipHost;
             }
           }
@@ -912,10 +912,17 @@
       );
 
       const protrudesOutside =
-        cb.x < pBox.x - 0.5 ||
-        cb.x + cb.width > pBox.x + pBox.width + 0.5 ||
-        cb.y < pBox.y - 0.5 ||
-        cb.y + cb.height > pBox.y + pBox.height + 0.5;
+        boxesOverlap(cb, pBox, -1) &&
+        cb.x >= pBox.x - 16 &&
+        cb.x + cb.width <= pBox.x + pBox.width + 16 &&
+        cb.y >= pBox.y - 16 &&
+        cb.y + cb.height <= pBox.y + pBox.height + 16 &&
+        (
+          cb.x < pBox.x - 0.5 ||
+          cb.x + cb.width > pBox.x + pBox.width + 0.5 ||
+          cb.y < pBox.y - 0.5 ||
+          cb.y + cb.height > pBox.y + pBox.height + 0.5
+        );
 
       const nearRightOrTopCorner =
         (pBox.x + pBox.width) - (cb.x + cb.width) <= 24 &&
@@ -1229,7 +1236,7 @@
       node.children = assembleLayeredChildren(finalItems, overlays, pBox);
 
       const flowOverflowsBottom = (workUnion.y + workUnion.height) > (pBox.y + pBox.height + 8);
-      if (flowOverflowsBottom && (node.layout.clipsContent || /scroll|list|feed/i.test(node.name || ''))) {
+      if (flowOverflowsBottom && (node.layout.clipsContent || isRoot || /scroll|list|feed/i.test(node.name || ''))) {
         node.type = 'Scroll';
         node.layout.scrollDirection = 'vertical';
         node.layout.clipsContent = true;
