@@ -1055,4 +1055,16 @@ test('StyleParser parses blur-before-offset, feFlood, innerShadow, and ignores S
   const navNode = docSidebar.root.children.find(c => c.id === 'nav_bg');
   assert.ok(navNode);
   assert.notEqual(navNode.layout.width?.mode, 'fill', '200px sidebar must not be stretched to 50% fill');
+
+  // 6) Single-child overflowing container must cleanly promote to Stack without TDZ ReferenceError
+  const sceneOverflowSingle = {
+    viewport: { width: 200, height: 100 },
+    flatNodes: [
+      { id: 'box1', type: 'Box', boundingBox: { x: 0, y: 0, width: 200, height: 100 }, style: { fills: [{ type: 'solid', color: { value: '#1E293B' } }] }, paintOrder: 0 },
+      { id: 'ov_txt', type: 'Text', boundingBox: { x: 20, y: -6, width: 160, height: 24 }, text: { content: 'Protruding', style: { fontSize: 16, fill: { type: 'solid', color: { value: '#FFFFFF' } } } }, paintOrder: 1 }
+    ]
+  };
+  const docOverflowSingle = LayoutInfer.buildIR2Document(sceneOverflowSingle);
+  assert.equal(docOverflowSingle.root.children[0].type, 'Stack');
+  assert.equal(docOverflowSingle.root.children[0].children[0].layout.inset.top, -6);
 });

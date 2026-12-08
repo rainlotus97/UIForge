@@ -1143,6 +1143,21 @@
       availFlexW = Math.max(0, availFlexW);
 
       let curX = contentX;
+      if (container.layout.justifyContent === 'center' || container.layout.justifyContent === 'end') {
+        let totalRowW = gap * Math.max(0, flowChildren.length - 1);
+        for (const ch of flowChildren) {
+          const mL = ch.layout.margin?.left || 0;
+          const mR = ch.layout.margin?.right || 0;
+          const w = ch.layout.width?.mode === 'fill' && totalWeight > 0
+            ? availFlexW * ((ch.layout.width.weight || 1) / totalWeight)
+            : ch.layout.boundingBox.width;
+          totalRowW += mL + w + mR;
+        }
+        const freeW = innerW - totalRowW;
+        if (container.layout.justifyContent === 'center') curX = contentX + freeW / 2;
+        else curX = contentX + freeW;
+      }
+
       for (const ch of flowChildren) {
         const cb = ch.layout.boundingBox;
         const mL = ch.layout.margin?.left || 0;
@@ -1157,6 +1172,7 @@
           : container.layout.alignItems === 'end'
             ? contentY + innerH - cb.height
             : contentY + mT;
+        if (cb.x < pBox.x - 2 || cb.y < pBox.y - 2) return false;
         if (Math.abs(predX - cb.x) > tol || Math.abs(predY - cb.y) > tol) return false;
         if (ch.type !== 'Text' && !ch._isVirtual && ch.layout.width?.mode === 'fill' && Math.abs(predW - cb.width) > tol) {
           return false;
@@ -1345,7 +1361,7 @@
       }
       adaptPillOrButtonSizing(node);
       if (!checkFlowConservation(node, pBox, pBorderW, 4)) {
-        return promoteToExactStack(node, [...workChildren, ...overlays], pBox);
+        return promoteToExactStack(node, node.children, pBox);
       }
       return node;
     }
@@ -1365,6 +1381,9 @@
       if (overlays.length > 0) {
         node.layout.position = 'relative';
         node.children = assembleLayeredChildren(workChildren, overlays, pBox);
+      }
+      if (!checkFlowConservation(node, pBox, pBorderW, 4)) {
+        return promoteToExactStack(node, [...workChildren, ...overlays], pBox);
       }
       return node;
     }
