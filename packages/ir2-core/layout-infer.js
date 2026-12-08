@@ -504,23 +504,59 @@
       });
     }
 
-      // Equal-card Row spanning edge-to-edge (with or without vertical Dividers) -> flex fill(weight:1)
+    // Equal-card Row spanning edge-to-edge (with or without vertical Dividers) -> flex fill(weight:1)
     const dividerNodes = sorted.filter(n => n.type === 'Divider');
     const contentNodes = sorted.filter(n => n.type !== 'Divider');
-    const isDividedEqualRow = dividerNodes.length >= 1 &&
+    const contentWidths = contentNodes.map(n => Math.max(1, n.layout.boundingBox.width));
+    const minContentW = contentWidths.length ? Math.min(...contentWidths) : 1;
+    const maxContentW = contentWidths.length ? Math.max(...contentWidths) : 1;
+
+    let isDividedEqualRow = dividerNodes.length >= 1 &&
       dividerNodes.length === contentNodes.length - 1 &&
       contentNodes.length >= 2 &&
       contentNodes.every(n => n.type === 'Column' || n.type === 'Box') &&
       (parentWidth <= 0 || rowBox.width >= parentWidth * 0.68);
 
-    if ((isEdgeToEdge && sorted.length >= 2 && sorted.every(n => n.type === 'Column' || n.type === 'Box')) || isDividedEqualRow) {
+    let dividedSlotWidths = null;
+    let dividedContentWidths = null;
+    if (isDividedEqualRow) {
+      dividedSlotWidths = [];
+      dividedContentWidths = [];
+      for (let idx = 0; idx < sorted.length; idx++) {
+        const cur = sorted[idx];
+        if (cur.type !== 'Divider') {
+          const prevDiv = sorted[idx - 1];
+          const nextDiv = sorted[idx + 1];
+          const divStart = prevDiv ? (prevDiv.layout.boundingBox.x + prevDiv.layout.boundingBox.width) : cur.layout.boundingBox.x;
+          const slotEnd = nextDiv
+            ? nextDiv.layout.boundingBox.x
+            : Math.max(cur.layout.boundingBox.x + cur.layout.boundingBox.width, divStart + (dividedSlotWidths[0] || cur.layout.boundingBox.width));
+          const slotW = Math.max(1, round(slotEnd - divStart));
+          dividedSlotWidths.push(slotW);
+          const contentStart = cur.layout.boundingBox.x;
+          dividedContentWidths.push(Math.max(1, round(slotEnd - contentStart)));
+        }
+      }
+      const minSlot = Math.min(...dividedSlotWidths);
+      const maxSlot = Math.max(...dividedSlotWidths);
+      // Never force asymmetric sidebar+content splits (e.g. 220px | 800px) into equal-width columns
+      if (maxSlot / Math.max(1, minSlot) > 1.45) {
+        isDividedEqualRow = false;
+      }
+    }
+
+    const isEqualCardRow = isEdgeToEdge &&
+      sorted.length >= 2 &&
+      sorted.every(n => n.type === 'Column' || n.type === 'Box') &&
+      (maxContentW / minContentW <= 1.45);
+
+    if (isEqualCardRow || isDividedEqualRow) {
       for (const card of contentNodes) {
         card.layout.width = { mode: 'fill', weight: 1 };
         card.layout.minWidth = { mode: 'fixed', value: 0 };
         card.layout.flexShrink = 1;
       }
-      if (isDividedEqualRow) {
-        const slotWidths = [];
+      if (isDividedEqualRow && dividedContentWidths) {
         for (let idx = 0; idx < sorted.length; idx++) {
           const cur = sorted[idx];
           if (cur.type === 'Divider') {
@@ -532,23 +568,14 @@
                 cur.layout.margin = { ...(cur.layout.margin || { top: 0, right: 0, bottom: 0, left: 0 }), right: rGap };
               }
             }
-          } else {
-            const nextDiv = sorted[idx + 1];
-            const prevDiv = sorted[idx - 1];
-            const slotStart = prevDiv ? nextStartX(prevDiv, cur) : cur.layout.boundingBox.x;
-            const slotEnd = nextDiv ? nextDiv.layout.boundingBox.x : Math.max(cur.layout.boundingBox.x + cur.layout.boundingBox.width, rowBox.x + rowBox.width);
-            slotWidths.push(Math.max(1, round(slotEnd - slotStart)));
           }
         }
-        function nextStartX(div, cur) {
-          return cur.layout.boundingBox.x;
-        }
-        const minSlot = Math.max(1, Math.min(...slotWidths));
-        const allNearEqual = slotWidths.every(w => Math.abs(w - minSlot) <= 4);
+        const minCw = Math.max(1, Math.min(...dividedContentWidths));
+        const allNearEqual = dividedContentWidths.every(w => Math.abs(w - minCw) <= 4);
         contentNodes.forEach((card, ci) => {
           card.layout.width = {
             mode: 'fill',
-            weight: allNearEqual ? 1 : round(slotWidths[ci] / minSlot, 2)
+            weight: allNearEqual ? 1 : round(dividedContentWidths[ci] / minCw, 2)
           };
         });
         const eqRow = makeVirtualContainer(`row_${virtualCounter++}`, 'Row', sorted, {

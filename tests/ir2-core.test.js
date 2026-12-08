@@ -1039,4 +1039,20 @@ test('StyleParser parses blur-before-offset, feFlood, innerShadow, and ignores S
   const eqCols = eqRow.children.filter(c => c.type === 'Column');
   assert.equal(eqCols.length, 3);
   assert.ok(eqCols.every(c => c.layout.width?.mode === 'fill' && c.layout.width?.weight >= 1));
+
+  // 5) Asymmetric sidebar (200px) + Divider + wide content (600px) must NOT be stretched into 50%/50%
+  const sceneSidebar = {
+    viewport: { width: 900, height: 300 },
+    flatNodes: [
+      { id: 'nav_bg', type: 'Box', boundingBox: { x: 0, y: 0, width: 200, height: 50 }, style: { fills: [{ type: 'solid', color: { value: '#DBEAFE' } }] }, paintOrder: 0 },
+      { id: 'nav_txt', type: 'Text', boundingBox: { x: 20, y: 15, width: 120, height: 20 }, text: { content: 'Language & Theme', style: { fontSize: 14, fill: { type: 'solid', color: { value: '#1E293B' } } } }, paintOrder: 1 },
+      { id: 'v_div', type: 'Divider', boundingBox: { x: 200, y: 0, width: 1, height: 300 }, style: { fills: [{ type: 'solid', color: { value: '#CBD5E1' } }] }, paintOrder: 2 },
+      { id: 'main_card', type: 'Box', boundingBox: { x: 240, y: 20, width: 620, height: 240 }, style: { fills: [{ type: 'solid', color: { value: '#FFFFFF' } }] }, paintOrder: 3 },
+      { id: 'main_title', type: 'Text', boundingBox: { x: 264, y: 40, width: 100, height: 22 }, text: { content: 'Language', style: { fontSize: 18, fill: { type: 'solid', color: { value: '#0F172A' } } } }, paintOrder: 4 }
+    ]
+  };
+  const docSidebar = LayoutInfer.buildIR2Document(sceneSidebar);
+  const navNode = docSidebar.root.children.find(c => c.id === 'nav_bg');
+  assert.ok(navNode);
+  assert.notEqual(navNode.layout.width?.mode, 'fill', '200px sidebar must not be stretched to 50% fill');
 });
