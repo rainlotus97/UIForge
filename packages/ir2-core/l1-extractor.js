@@ -212,23 +212,40 @@
     const isSmallShape = box.width <= 24 && box.height <= 24;
     const maxCornerSpan = isSmallShape ? Math.min(3.5, minDim * 0.35) : Math.max(4, minDim * 0.55);
     const pts = [];
+    let startX = null, startY = null;
+    let horizEdges = 0;
+    let vertEdges = 0;
+    let hasDiagonalLine = false;
 
     while (i < tokens.length) {
       if (/^[MLHVCSQTAZmlhvcsqtaz]$/.test(tokens[i])) {
         cmd = tokens[i++];
-        if (cmd === 'Z' || cmd === 'z') continue;
+        if (cmd === 'Z' || cmd === 'z') {
+          if (startX !== null && startY !== null) {
+            const zdx = Math.abs(startX - cx);
+            const zdy = Math.abs(startY - cy);
+            if (zdy <= 1.5 && zdx >= 2) horizEdges++;
+            else if (zdx <= 1.5 && zdy >= 2) vertEdges++;
+            cx = startX; cy = startY;
+          }
+          continue;
+        }
       }
       const isRel = cmd === cmd.toLowerCase();
       const C = cmd.toUpperCase();
       if (C === 'H' && i < tokens.length) {
         const v = parseFloat(tokens[i++]);
         if (!Number.isFinite(v)) return false;
-        cx = isRel ? cx + v : v;
+        const nx = isRel ? cx + v : v;
+        if (Math.abs(nx - cx) >= 2) horizEdges++;
+        cx = nx;
         pts.push({ x: cx, y: cy });
       } else if (C === 'V' && i < tokens.length) {
         const v = parseFloat(tokens[i++]);
         if (!Number.isFinite(v)) return false;
-        cy = isRel ? cy + v : v;
+        const ny = isRel ? cy + v : v;
+        if (Math.abs(ny - cy) >= 2) vertEdges++;
+        cy = ny;
         pts.push({ x: cx, y: cy });
       } else if (C === 'C' && i + 5 < tokens.length) {
         i += 4;
@@ -239,6 +256,7 @@
         if (curveCount > 4) return false;
         if (Math.abs(nx - cx) > maxCornerSpan || Math.abs(ny - cy) > maxCornerSpan) return false;
         cx = nx; cy = ny;
+        if (startX === null) { startX = cx; startY = cy; }
         pts.push({ x: cx, y: cy });
       } else if ((C === 'Q' || C === 'S') && i + 3 < tokens.length) {
         i += 2;
@@ -249,6 +267,7 @@
         if (curveCount > 4) return false;
         if (Math.abs(nx - cx) > maxCornerSpan || Math.abs(ny - cy) > maxCornerSpan) return false;
         cx = nx; cy = ny;
+        if (startX === null) { startX = cx; startY = cy; }
         pts.push({ x: cx, y: cy });
       } else if (C === 'A' && i + 6 < tokens.length) {
         i += 5;
@@ -259,6 +278,7 @@
         if (curveCount > 4) return false;
         if (Math.abs(nx - cx) > maxCornerSpan || Math.abs(ny - cy) > maxCornerSpan) return false;
         cx = nx; cy = ny;
+        if (startX === null) { startX = cx; startY = cy; }
         pts.push({ x: cx, y: cy });
       } else if (i + 1 < tokens.length) {
         const nx = (isRel ? cx : 0) + parseFloat(tokens[i++]);
@@ -267,14 +287,18 @@
         if (C === 'L') {
           const dx = Math.abs(nx - cx);
           const dy = Math.abs(ny - cy);
-          // Allow up to 4 small corner chamfers, reject diagonal chart slopes / triangles / waves
+          if (dy <= 1.5 && dx >= 2) horizEdges++;
+          else if (dx <= 1.5 && dy >= 2) vertEdges++;
+          // Allow up to 4 small corner chamfers, reject diagonal chart slopes / triangles / waves / donut sectors
           if (dx > 1.5 && dy > 1.5) {
             if (isSmallShape) return false;
+            hasDiagonalLine = true;
             curveCount++;
             if (curveCount > 4 || dx > maxCornerSpan || dy > maxCornerSpan) return false;
           }
         }
         cx = nx; cy = ny;
+        if (startX === null) { startX = cx; startY = cy; }
         pts.push({ x: cx, y: cy });
         if (C === 'M') cmd = isRel ? 'l' : 'L';
       } else {
@@ -283,6 +307,9 @@
     }
 
     if (pts.length < 4 || pts.length > 16) return false;
+    // A rectangle/rounded-rect has 2 horizontal + 2 vertical sides, or a pill with 2 parallel straight sides + 2 semicircular ends
+    const hasRectSides = (horizEdges >= 2 && vertEdges >= 2) || (curveCount >= 2 && (horizEdges >= 2 || vertEdges >= 2) && !hasDiagonalLine);
+    if (!hasRectSides) return false;
     let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
     let sum = 0;
     for (let j = 0; j < pts.length; j++) {
@@ -861,7 +888,7 @@
     if (box.width <= 0 || box.height <= 0 || box.width > 64 || box.height > 64) return false;
     if (layerName && INTERACTIVE_OR_CONTAINER_RE.test(layerName)) return false;
     if (layerName && ICON_NAME_RE.test(layerName)) return true;
-    if (el.getAttribute('clip-path')) return true;
+    if (el.getAttribute('clip-path') || el.getAttribute('mask')) return true;
 
     const descendants = Array.from(el.querySelectorAll('*'));
     const hasText = descendants.some(d => d.tagName.toLowerCase() === 'text' || d.tagName.toLowerCase() === 'foreignobject');
@@ -943,14 +970,19 @@
     }
 
     const axisTicks = Math.max(bottomAxisCandidates.length, leftAxisCandidates.length);
+    const hasDataGeometry = dataBars.length >= 4 || wavyCurves >= 1;
+    const isBackdropOnly = !hasDataGeometry && gridLines >= 3 && axisTicks >= 4;
+    if (!hasDataGeometry && !isBackdropOnly) return null;
     const explicitChartName = /chart|echarts|graph|trend|sparkline|histogram|bar_chart|line_chart/i.test(layerName || '');
-    const isChart = (explicitChartName && (gridLines >= 2 || dataBars.length >= 4 || wavyCurves >= 1)) ||
+    const isChart = isBackdropOnly ||
+      (explicitChartName && (gridLines >= 2 || dataBars.length >= 4 || wavyCurves >= 1)) ||
       ((gridLines >= 3 || dataBars.length >= 8 || wavyCurves >= 1) && axisTicks >= 4);
     if (!isChart) return null;
 
-    const chartKind = wavyCurves >= 1 ? 'line_area' : (dataBars.length >= 8 ? 'bar_or_stacked_bar' : 'custom_chart');
+    const chartKind = isBackdropOnly ? 'chart_backdrop' : (wavyCurves >= 1 ? 'line_area' : (dataBars.length >= 8 ? 'bar_or_stacked_bar' : 'custom_chart'));
     return {
       chartKind,
+      isBackdropOnly,
       gridLines,
       dataBarsCount: dataBars.length,
       wavyCurves,
@@ -1255,6 +1287,28 @@
 
         const chartInfo = tag === 'g' ? detectChartGroup(el, box, layerName, getBox, rootSvg, viewport) : null;
         if (chartInfo) {
+          if (chartInfo.isBackdropOnly) {
+            const id = `icon_${iconIdx++}`;
+            const gOwnOp = getElementOwnOpacity(el, cs);
+            const gEffOp = inheritedCtx.opacity * gOwnOp;
+            const xml = serializeSvgFragment(el, rootSvg, gEffOp, rootRect);
+            recordRaw(id, el, box, { kind: 'chart_backdrop', groupId: inheritedCtx.groupId });
+            flatItems.push({
+              id,
+              name: layerName || 'ChartBackdrop',
+              type: 'Vector',
+              isBackdrop: true,
+              boundingBox: box,
+              ...(inheritedCtx.clipBox ? { _clipBox: inheritedCtx.clipBox } : {}),
+              _paintOrder: paintOrder++,
+              _rawBox: rawBox,
+              _xmlParts: [xml],
+              _rawIds: [id],
+              _groupId: inheritedCtx.groupId || layerName,
+              unparsedEffects: []
+            });
+            return;
+          }
           const id = `chart_${iconIdx++}`;
           const gOwnOp = getElementOwnOpacity(el, cs);
           const gEffOp = inheritedCtx.opacity * gOwnOp;

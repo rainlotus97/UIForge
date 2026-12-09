@@ -57,6 +57,7 @@
         renderMode: item.type === 'Vector' ? 'svg_inline' : (item.type === 'Canvas' ? 'rasterize_full' : 'native'),
         ...(item.needsOcr ? { needsOcr: true } : {}),
         ...(item.isDecoration ? { isDecoration: true } : {}),
+        ...(item.isBackdrop ? { isBackdrop: true } : {}),
         ...(item.trustLevel ? { trustLevel: item.trustLevel } : {}),
         ...(item.canvasHint ? { canvasHint: item.canvasHint } : {}),
         ...(item._groupId ? { groupId: item._groupId } : {}),
@@ -1062,13 +1063,31 @@
       const isEdgeCap = cbArea <= pArea * 0.20 && (cb.width <= pBox.width * 0.25 || cb.height <= pBox.height * 0.25);
       const isNamedBadge = /^(badge|float|tag_corner|corner)/i.test(cand.name || '');
 
+      // Large Vector backdrop (e.g. chart gridlines) overlapping >= 4 smaller flow siblings:
+      // separate the backdrop as an overlay behind flow so the chart bars/rows stay in clean Flex flow.
+      const overlappedSmallCount = cand.type === 'Vector' && cb.width >= pBox.width * 0.45 && cb.height >= pBox.height * 0.30
+        ? children.filter((other, idx) =>
+            idx !== i &&
+            !other.meta?.isDecoration &&
+            boxesOverlap(cb, other.layout.boundingBox, -1) &&
+            (other.layout.boundingBox.width * other.layout.boundingBox.height) < cbArea * 0.45
+          ).length
+        : 0;
+      const isLargeBackdrop = cand.meta?.isBackdrop || overlappedSmallCount >= 4;
+      if (isLargeBackdrop) {
+        cand.meta = { ...(cand.meta || {}), isBackdrop: true };
+        overlays.push(cand);
+        continue;
+      }
+
       // Check 2D overlap with any non-decoration sibling, or corner badge offset vertically from same-Y siblings
-      const overlapsOther = children.some((other, idx) =>
-        idx !== i &&
-        !other.meta?.isDecoration &&
-        boxesOverlap(cb, other.layout.boundingBox, -1) &&
-        (cb.width * cb.height) < (other.layout.boundingBox.width * other.layout.boundingBox.height) * 0.45
-      );
+      const overlapsOther = children.some((other, idx) => {
+        if (idx === i || other.meta?.isDecoration || other.meta?.isBackdrop) return false;
+        const ob = other.layout.boundingBox;
+        // Do not treat smaller items as overlays if they only overlap a large Vector backdrop
+        if (other.type === 'Vector' && ob.width >= pBox.width * 0.45 && ob.height >= pBox.height * 0.30) return false;
+        return boxesOverlap(cb, ob, -1) && (cb.width * cb.height) < (ob.width * ob.height) * 0.45;
+      });
 
       const protrudesOutside =
         boxesOverlap(cb, pBox, -1) &&
