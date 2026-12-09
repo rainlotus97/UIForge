@@ -463,6 +463,8 @@
     if (!state.l1Scene) return;
     exportPng(state.rawSvg, state.l1Scene.flatNodes, state.l1Scene.viewport, {
       annotated: false,
+      stripArtboardBg: true,
+      tightCrop: true,
       filename: 'ground-truth.png'
     }).then(() => setStatus('已导出纯净原图 ground-truth.png。'));
   };

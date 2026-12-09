@@ -43,14 +43,29 @@
     let cropBox = { x: 0, y: 0, width: viewport.width || 1, height: viewport.height || 1 };
     if (tightCrop && Array.isArray(flatNodes) && flatNodes.length > 0) {
       const contentNodes = flatNodes.filter(n => {
-        if (!n.boundingBox) return false;
+        if (!n.boundingBox || n.isDecoration || n.meta?.isDecoration) return false;
         if (stripArtboardBg && n.type === 'Box' && n.boundingBox.width >= (viewport.width || 1) * 0.98 && n.boundingBox.height >= (viewport.height || 1) * 0.98) {
           const c = (n.style?.fills?.[0]?.color?.value || '').toLowerCase();
           if (c === '#ffffff' || c === '#fff' || c === 'white') return false;
         }
         return n.boundingBox.width > 0 && n.boundingBox.height > 0;
       });
-      if (contentNodes.length > 0) {
+      const mainCard = contentNodes.find(n =>
+        n.type === 'Box' &&
+        n.style?.fills?.length > 0 &&
+        n.boundingBox.width >= (viewport.width || 1) * 0.45 &&
+        n.boundingBox.height >= (viewport.height || 1) * 0.45 &&
+        (n.boundingBox.width < (viewport.width || 1) * 0.98 || n.boundingBox.height < (viewport.height || 1) * 0.98)
+      );
+      if (mainCard) {
+        const b = mainCard.boundingBox;
+        cropBox = {
+          x: Math.max(0, Math.floor(b.x)),
+          y: Math.max(0, Math.floor(b.y)),
+          width: Math.max(1, Math.ceil(b.width)),
+          height: Math.max(1, Math.ceil(b.height))
+        };
+      } else if (contentNodes.length > 0) {
         const minX = Math.max(0, Math.floor(Math.min(...contentNodes.map(n => n.boundingBox.x))) - 2);
         const minY = Math.max(0, Math.floor(Math.min(...contentNodes.map(n => n.boundingBox.y))) - 2);
         const maxX = Math.min(viewport.width || 9999, Math.ceil(Math.max(...contentNodes.map(n => n.boundingBox.x + n.boundingBox.width))) + 2);
@@ -84,8 +99,7 @@
     }
 
     const cleanSvg = rawSvg
-      .replace(/<foreignObject[\s\S]*?<\/foreignObject>/gi, '')
-      .replace(/\sclip-path="url\(#[^"]+\)"/gi, '');
+      .replace(/<foreignObject[\s\S]*?<\/foreignObject>/gi, '');
 
     const { svg: preparedSvg, cropBox } = computeTightTruthViewBox(cleanSvg, flatNodes, viewport, {
       stripArtboardBg,
