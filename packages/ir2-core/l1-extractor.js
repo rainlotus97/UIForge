@@ -188,19 +188,17 @@
     return { relative: false, pts };
   }
 
-  /** Determine if SVG <path> represents a single closed solid rectangle/chamfered frame vs stroke/bracket/hollow decoration */
+  /** Determine if SVG <path> represents a single closed solid rectangle/rounded-rect frame vs chart area/wave/stroke */
   function isRectLikePath(d, box) {
     if (!d || !box || box.width <= 0 || box.height <= 0) return false;
     const subpaths = String(d).trim().split(/(?=[Mm])/).map(s => s.trim()).filter(Boolean);
     if (subpaths.length !== 1) return false;
-    if (!subpaths[0].startsWith('M')) {
-      return subpaths.length === 1;
-    }
+    if (!subpaths[0].startsWith('M')) return false;
     const parsed = extractSubpathEndpoints(subpaths[0]);
-    if (!parsed) return false;
-    if (parsed.relative) return true;
+    if (!parsed || parsed.relative) return false;
     const pts = parsed.pts;
-    if (pts.length < 4) return false;
+    // Rectangles / rounded-rects / chamfered cards have 4..16 vertices; chart curves/area fills have many more
+    if (pts.length < 4 || pts.length > 16) return false;
 
     let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
     let sum = 0;
@@ -216,8 +214,18 @@
     const polyW = maxX - minX;
     const polyH = maxY - minY;
     if (polyW <= 0 || polyH <= 0) return false;
+
+    // Every vertex of a rect/rounded-rect/chamfered card lies near the perimeter of its bounding box
+    const edgeTolX = Math.max(2, polyW * 0.22);
+    const edgeTolY = Math.max(2, polyH * 0.22);
+    for (const p of pts) {
+      const nearX = (p.x - minX) <= edgeTolX || (maxX - p.x) <= edgeTolX;
+      const nearY = (p.y - minY) <= edgeTolY || (maxY - p.y) <= edgeTolY;
+      if (!nearX && !nearY) return false;
+    }
+
     const shoelaceArea = 0.5 * Math.abs(sum);
-    return (shoelaceArea / (polyW * polyH)) >= 0.70;
+    return (shoelaceArea / (polyW * polyH)) >= 0.72;
   }
 
   function resolveClipPathBox(rootSvg, clipAttr, viewport) {
@@ -1067,32 +1075,6 @@
                 fill
               }
             },
-            ...(inheritedCtx.clipBox ? { _clipBox: inheritedCtx.clipBox } : {}),
-            _paintOrder: paintOrder++,
-            _rawIds: [id],
-            _groupId: inheritedCtx.groupId || layerName,
-            unparsedEffects: []
-          });
-          return;
-        }
-
-        const isExplicitCanvas = tag === 'g' && (
-          el.getAttribute('data-role') === 'canvas' ||
-          /^(chart|graph|gauge|canvas|wave|plot|sparkline)/i.test(layerName || '')
-        );
-        if (isExplicitCanvas && box.width >= 16 && box.height >= 16) {
-          const id = `canvas_${boxIdx++}`;
-          const xml = serializeSvgFragment(el, rootSvg, inheritedCtx.opacity, rootRect);
-          const assetId = registerSvgAsset(assets, xml, rawBox, rootSvg);
-          recordRaw(id, el, box, { kind: 'canvas_region', groupId: inheritedCtx.groupId });
-          flatItems.push({
-            id,
-            name: layerName || 'CanvasRegion',
-            type: 'Canvas',
-            boundingBox: box,
-            media: { assetId },
-            trustLevel: 'untrusted_visual',
-            canvasHint: `Complex graphic/chart region (${layerName || id}) — inspect visual reference and implement with native Canvas/Chart`,
             ...(inheritedCtx.clipBox ? { _clipBox: inheritedCtx.clipBox } : {}),
             _paintOrder: paintOrder++,
             _rawIds: [id],

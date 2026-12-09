@@ -2,6 +2,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 
 const LayoutNormalizer = require('../packages/ir2-core/layout-normalizer');
+const L1Extractor = require('../packages/ir2-core/l1-extractor');
 const LayoutInfer = require('../packages/ir2-core/layout-infer');
 const VlmBridge = require('../packages/ir2-core/vlm-bridge');
 const HtmlEmitter = require('../packages/emitters/html-emitter');
@@ -231,4 +232,55 @@ test('VlmBridge.computeTightTruthViewBox strips white artboard background and ti
   assert.equal(cropBox.y, 28);
   assert.equal(cropBox.width, 204);
   assert.equal(cropBox.height, 104);
+});
+
+test('L1Extractor.isRectLikePath rejects wavy chart area-fill paths so charts never turn into flat blue Boxes', () => {
+  const chartAreaPath = 'M52,291 L120,275 L200,305 L280,260 L360,295 L416,285 L416,345 L52,345 Z';
+  const box = { x: 52, y: 260, width: 364, height: 85 };
+  assert.equal(L1Extractor.isRectLikePath(chartAreaPath, box), false);
+
+  const relativePath = 'M0,0 l100,0 l0,40 l-100,0 z';
+  assert.equal(L1Extractor.isRectLikePath(relativePath, { x: 0, y: 0, width: 100, height: 40 }), false);
+});
+
+test('LayoutInfer separates vertical scrollbar as overlay and infers row-by-row layout instead of column-by-column', () => {
+  const flatNodes = [
+    {
+      id: 'scrollbar',
+      type: 'Box',
+      boundingBox: { x: 444, y: 61, width: 8, height: 277 },
+      style: { fills: [{ type: 'solid', color: { value: 'rgba(255,255,255,0.05)' } }] }
+    }
+  ];
+  for (let i = 0; i < 4; i++) {
+    const y = 77 + i * 38;
+    flatNodes.push(
+      {
+        id: `label_${i}`,
+        type: 'Text',
+        boundingBox: { x: 44, y: y + 8, width: 110, height: 14 },
+        text: { content: `Metric ${i}`, style: { fontSize: 14, fill: { type: 'solid', color: { value: '#FFFFFF' } } } }
+      },
+      {
+        id: `val_box_${i}`,
+        type: 'Box',
+        boundingBox: { x: 216, y, width: 220, height: 32 },
+        style: { fills: [{ type: 'solid', color: { value: 'rgba(255,255,255,0.1)' } }] }
+      },
+      {
+        id: `val_txt_${i}`,
+        type: 'Text',
+        boundingBox: { x: 233, y: y + 10, width: 26, height: 12 },
+        text: { content: `${748 + i}`, style: { fontSize: 14, fill: { type: 'solid', color: { value: '#FFFFFF' } } } }
+      }
+    );
+  }
+
+  const doc = LayoutInfer.buildIR2Document({ viewport: { width: 460, height: 400 }, assets: {}, flatNodes });
+  const rows = (doc.root.children || []).filter(c => c.type === 'Row');
+  const grid = (doc.root.children || []).find(c => c.type === 'Grid');
+  const isRowByRow = rows.length === 4 || (grid && grid.layout?.grid?.templateColumns?.length === 2 && grid.children?.length === 8);
+  assert.ok(isRowByRow, `Expected 4 row-by-row Rows or 2-col 4-row Grid, got ${(doc.root.children || []).map(c => c.type).join(',')}`);
+  const scrollbarNode = (doc.root.children || []).find(c => c.id === 'scrollbar');
+  assert.equal(scrollbarNode?.layout?.position, 'absolute');
 });

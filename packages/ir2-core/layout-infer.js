@@ -1067,7 +1067,19 @@
         return yOverlap && Math.abs(cb.y - ob.y) >= 8;
       });
 
-      if ((isSmall && (overlapsOther || (isNamedBadge && nearRightOrTopCorner && yConflictsWithDifferentTop))) || ((isSmall || isEdgeCap) && protrudesOutside)) {
+      const pX = pBox.x || 0;
+      const pY = pBox.y || 0;
+      const isChildless = !cand.children || cand.children.length === 0;
+      const isVerticalScrollbar = isChildless &&
+        cb.width <= 14 &&
+        cb.height >= pBox.height * 0.22 &&
+        (pX + pBox.width) - (cb.x + cb.width) <= 20;
+      const isHorizontalScrollbar = isChildless &&
+        cb.height <= 14 &&
+        cb.width >= pBox.width * 0.22 &&
+        (pY + pBox.height) - (cb.y + cb.height) <= 20;
+
+      if (isVerticalScrollbar || isHorizontalScrollbar || (isSmall && (overlapsOther || (isNamedBadge && nearRightOrTopCorner && yConflictsWithDifferentTop))) || ((isSmall || isEdgeCap) && protrudesOutside)) {
         overlays.push(cand);
       } else {
         flow.push(cand);
@@ -1093,10 +1105,12 @@
       return;
     }
     overlay._isUnderlay = false;
-    const leftDist = round(ob.x - pBox.x);
-    const rightDist = round((pBox.x + pBox.width) - (ob.x + ob.width));
-    const topDist = round(ob.y - pBox.y);
-    const bottomDist = round((pBox.y + pBox.height) - (ob.y + ob.height));
+    const pX = pBox.x || 0;
+    const pY = pBox.y || 0;
+    const leftDist = round(ob.x - pX);
+    const rightDist = round((pX + pBox.width) - (ob.x + ob.width));
+    const topDist = round(ob.y - pY);
+    const bottomDist = round((pY + pBox.height) - (ob.y + ob.height));
 
     const inset = {};
     if (rightDist < leftDist && rightDist <= 40) inset.right = rightDist >= -12 ? rightDist : Math.max(0, rightDist);
