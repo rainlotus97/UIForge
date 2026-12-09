@@ -497,3 +497,64 @@ test('LayoutInfer keeps full-width Row separate from 2-col Divider Row and keeps
   const unitRow = rightCol.children.find(c => c.type === 'Row');
   assert.ok(unitRow && unitRow.children.some(c => c.id === 'unit_r'), 'Inline unit m/s must stay grouped inside right Column');
 });
+
+test('HtmlEmitter does not double-apply CSS transform on Vector/Text nodes with SVG-baked transforms', () => {
+  const ir = {
+    meta: { version: '2.2', viewport: { width: 120, height: 48 } },
+    assets: {
+      svg_arrow: {
+        kind: 'svg',
+        content: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 16"><path transform="matrix(0 -1 1 0 0 16)" d="M0 0L8 5L0 10"/></svg>',
+        intrinsicSize: { width: 10, height: 16 }
+      }
+    },
+    root: {
+      id: 'root_box',
+      type: 'Row',
+      layout: { boundingBox: { x: 0, y: 0, width: 120, height: 48 }, width: { mode: 'fixed', value: 120 }, height: { mode: 'fixed', value: 48 } },
+      children: [
+        {
+          id: 'arrow_vec',
+          type: 'Vector',
+          layout: { boundingBox: { x: 10, y: 16, width: 10, height: 16 }, width: { mode: 'fixed', value: 10 }, height: { mode: 'fixed', value: 16 } },
+          style: { transform: { matrix: [0, -1, 1, 0, 0, 0] } },
+          media: { assetId: 'svg_arrow' }
+        }
+      ]
+    }
+  };
+
+  const html = HtmlEmitter.emitHtmlDocument(ir, { scaleMode: 'fixed' });
+  const arrowMatch = html.match(/data-ir-id="arrow_vec"[^>]*style="([^"]*)"/);
+  assert.ok(arrowMatch, 'arrow_vec element should be rendered');
+  assert.ok(!arrowMatch[1].includes('transform:'), `Vector wrapper must not emit CSS transform, got: ${arrowMatch[1]}`);
+});
+
+test('LayoutInfer keeps edge-grazing inline label Row and divider-aligned Columns without Stack fallback', () => {
+  const flatNodes = [
+    { id: 'c1', type: 'Box', boundingBox: { x: 0, y: 0, width: 388, height: 340 }, _paintOrder: 1, style: { border: { all: { width: 2, paint: { type: 'solid', color: { value: '#6C6F7F' } } } } } },
+    { id: 'title', type: 'Text', boundingBox: { x: 25, y: 25, width: 92, height: 22 }, _paintOrder: 2, text: { content: '气象信息', style: { fontSize: 23 } } },
+    { id: 'close_btn', type: 'Vector', boundingBox: { x: 345, y: 28, width: 14, height: 14 }, _paintOrder: 3 },
+    { id: 'div_1', type: 'Divider', boundingBox: { x: 24, y: 70, width: 340, height: 1 }, _paintOrder: 4 },
+    // Edge-grazing inline label (21..69) next to wide input box (65..372, 8px wider than divider right 364)
+    { id: 'lbl_time', type: 'Text', boundingBox: { x: 21, y: 89, width: 48, height: 21 }, _paintOrder: 5, text: { content: '时间：', style: { fontSize: 16 } } },
+    { id: 'box_time', type: 'Box', boundingBox: { x: 65, y: 82, width: 307, height: 40 }, _paintOrder: 6 },
+    { id: 'txt_date', type: 'Text', boundingBox: { x: 115, y: 89, width: 158, height: 21 }, _paintOrder: 7, text: { content: '2026-04-26 13:00:00', style: { fontSize: 16 } } },
+    { id: 'div_2', type: 'Divider', boundingBox: { x: 24, y: 134, width: 340, height: 1 }, _paintOrder: 8 },
+    // Equal-column row inset at x=47 aligned to divider_mid at x=194 (symmetric inside 24..364)
+    { id: 'lbl_l', type: 'Text', boundingBox: { x: 47, y: 148, width: 26, height: 13 }, _paintOrder: 9, text: { content: '风向', style: { fontSize: 13 } } },
+    { id: 'val_l', type: 'Text', boundingBox: { x: 48, y: 171, width: 61, height: 15 }, _paintOrder: 10, text: { content: '158.1°', style: { fontSize: 15 } } },
+    { id: 'div_mid', type: 'Divider', boundingBox: { x: 194, y: 146, width: 1, height: 44 }, _paintOrder: 11 },
+    { id: 'lbl_r', type: 'Text', boundingBox: { x: 239, y: 148, width: 27, height: 13 }, _paintOrder: 12, text: { content: '风速', style: { fontSize: 13 } } },
+    { id: 'val_r', type: 'Text', boundingBox: { x: 239, y: 171, width: 28, height: 15 }, _paintOrder: 13, text: { content: '4.5', style: { fontSize: 15 } } },
+    { id: 'unit_r', type: 'Text', boundingBox: { x: 274, y: 176, width: 22, height: 10 }, _paintOrder: 14, text: { content: 'm/s', style: { fontSize: 11 } } },
+    { id: 'div_3', type: 'Divider', boundingBox: { x: 24, y: 202, width: 340, height: 1 }, _paintOrder: 15 }
+  ];
+
+  const doc = LayoutInfer.buildIR2Document({ viewport: { width: 388, height: 340 }, assets: {}, flatNodes });
+  const card = doc.root.id === 'c1' ? doc.root : doc.root.children[0];
+  assert.equal(card.type, 'Column', `Card must stay Column instead of collapsing to ${card.type}`);
+  const timeRow = card.children.find(c => c.type === 'Row' && c.children?.some(ch => ch.id === 'lbl_time'));
+  assert.ok(timeRow && timeRow.children.some(ch => ch.id === 'box_time'), 'Edge-grazing label and input box must form a Row');
+  assert.equal(card.children.some(c => c.layout?.position === 'absolute'), false, 'No flow child should be forced to absolute');
+});

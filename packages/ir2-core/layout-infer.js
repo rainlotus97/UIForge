@@ -266,10 +266,17 @@
     let maxEnd = sortedNodes[0].layout.boundingBox[posKey] + sortedNodes[0].layout.boundingBox[sizeKey];
 
     for (let i = 1; i < sortedNodes.length; i++) {
+      const prev = sortedNodes[i - 1];
       const n = sortedNodes[i];
       const start = n.layout.boundingBox[posKey];
+      const prevStart = prev.layout.boundingBox[posKey];
       const end = start + n.layout.boundingBox[sizeKey];
-      if (start < maxEnd - overlapTol) {
+      const isInlineLabelGraze =
+        posKey === 'x' &&
+        (start - prevStart) >= 12 &&
+        (prev.type === 'Text' || n.type === 'Text' || prev.type === 'Vector' || n.type === 'Vector');
+      const effTol = isInlineLabelGraze ? Math.max(overlapTol, 6) : overlapTol;
+      if (start < maxEnd - effTol) {
         current.push(n);
         maxEnd = Math.max(maxEnd, end);
       } else {
@@ -347,7 +354,7 @@
     const baseGap = Math.max(0, round(minGap));
     for (let i = 1; i < children.length; i++) {
       const extra = round(gaps[i - 1] - baseGap);
-      if (extra > 1) {
+      if (extra >= 1) {
         const m = children[i].layout.margin || { top: 0, right: 0, bottom: 0, left: 0 };
         if (axis === 'y') m.top = (m.top || 0) + extra;
         else m.left = (m.left || 0) + extra;
@@ -388,6 +395,10 @@
     const tSpread = spread(tops);
     const bSpread = spread(bottoms);
 
+    // Baseline/bottom-aligned inline pairs (e.g. "4.5" + "m/s"): prefer 'end' when bottoms align tightly
+    if (bSpread <= 1 && cSpread >= 2 && bSpread + 1.5 < cSpread && children.every(c => c.type === 'Text' || c.type === 'Vector')) {
+      return 'end';
+    }
     if (cSpread <= 4) return 'center';
     if (cSpread <= 8 && cSpread <= tSpread && cSpread <= bSpread) return 'center';
     if (tSpread <= 4 && tSpread < cSpread) return 'start';
@@ -1097,7 +1108,14 @@
         const ob = other.layout.boundingBox;
         // Do not treat smaller items as overlays if they only overlap a large Vector backdrop
         if (other.type === 'Vector' && ob.width >= pBox.width * 0.45 && ob.height >= pBox.height * 0.30) return false;
-        return boxesOverlap(cb, ob, -1) && (cb.width * cb.height) < (ob.width * ob.height) * 0.45;
+        if (!boxesOverlap(cb, ob, -1) || (cb.width * cb.height) >= (ob.width * ob.height) * 0.45) return false;
+        // Adjacent inline Text label grazing a Box/Row edge horizontally (e.g. "时间：" beside input box)
+        if (cand.type === 'Text' && (other.type === 'Box' || other.type === 'Row' || other.type === 'Column' || other.type === 'Stack')) {
+          const hOverlap = Math.min(cb.x + cb.width, ob.x + ob.width) - Math.max(cb.x, ob.x);
+          const mostlyOutside = cb.x < ob.x || (cb.x + cb.width) > (ob.x + ob.width);
+          if (mostlyOutside && hOverlap <= 8 && hOverlap < cb.width * 0.35) return false;
+        }
+        return true;
       });
 
       const protrudesOutside =
@@ -1531,6 +1549,11 @@
       node.type = 'Column';
       node.layout.padding = computePaddingInsets(pBox, workChildren, pBorderW);
 
+      const workUnion = unionBox(workChildren.map(c => c.layout.boundingBox));
+      const contentLeft = workUnion.x;
+      const contentRight = workUnion.x + workUnion.width;
+      const colInnerW = Math.max(1, pBox.width - pBorderW * 2 - (node.layout.padding?.left || 0) - (node.layout.padding?.right || 0));
+
       const finalItems = [];
       let i = 0;
       while (i < yBands.length) {
@@ -1596,15 +1619,25 @@
             col.layout.minWidth = { mode: 'fixed', value: 0 };
             return col;
           });
-          const innerW = Math.max(1, pBox.width - pBorderW * 2 - (node.layout.padding?.left || 0) - (node.layout.padding?.right || 0));
-          finalItems.push(buildRowFromNodes(rowItems, innerW));
+          const bandBox = unionBox(band.map(n => n.layout.boundingBox));
+          const bDx = round(bandBox.x - contentLeft);
+          const bDr = round(contentRight - (bandBox.x + bandBox.width));
+          const hasVDiv = rowItems.some(it => it.type === 'Divider' && it.layout.boundingBox.height > it.layout.boundingBox.width);
+          const bandInsetL = bDx > 3 ? bDx : 0;
+          const bandInsetR = (hasVDiv && bDx > 3 && bDr > 3) ? Math.min(bDr, bDx) : 0;
+          const bandAvailW = Math.max(bandBox.width, colInnerW - bandInsetL - bandInsetR);
+          finalItems.push(buildRowFromNodes(rowItems, bandAvailW));
         }
         i++;
       }
 
-      const workUnion = unionBox(workChildren.map(c => c.layout.boundingBox));
-      const contentLeft = workUnion.x;
-      const contentRight = workUnion.x + workUnion.width;
+      const hDividers = finalItems.filter(it => it.type === 'Divider' && it.layout.boundingBox.width >= pBox.width * 0.65);
+      const minDividerLeft = hDividers.length
+        ? Math.min(...hDividers.map(d => d.layout.boundingBox.x))
+        : contentLeft;
+      const maxDividerRight = hDividers.length
+        ? Math.max(...hDividers.map(d => d.layout.boundingBox.x + d.layout.boundingBox.width))
+        : null;
       const crossAlign = inferColumnCrossAlign(pBox, finalItems);
       if (crossAlign === 'start' || crossAlign === 'stretch') {
         for (const item of finalItems) {
@@ -1619,7 +1652,13 @@
               item.layout.margin = { ...(item.layout.margin || { top: 0, right: 0, bottom: 0, left: 0 }), left: dx };
             }
             if (dr > 3) {
-              const rInset = (item.type === 'Grid' || item._isEqualColRow) ? (dx > 3 ? Math.min(dr, dx) : 0) : dr;
+              let rInset = (item.type === 'Grid' || item._isEqualColRow) ? (dx > 3 ? Math.min(dr, dx) : 0) : dr;
+              if (item._isEqualColRow && maxDividerRight !== null &&
+                  (item.layout.boundingBox.x + item.layout.boundingBox.width) <= maxDividerRight + 2) {
+                const divDx = Math.max(0, round(item.layout.boundingBox.x - minDividerLeft));
+                const symRight = maxDividerRight - divDx;
+                rInset = Math.max(0, Math.min(dr, round(contentRight - symRight)));
+              }
               if (rInset > 3) {
                 item.layout.margin = { ...(item.layout.margin || { top: 0, right: 0, bottom: 0, left: 0 }), right: rInset };
               }

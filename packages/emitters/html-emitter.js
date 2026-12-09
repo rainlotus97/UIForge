@@ -265,7 +265,7 @@
 
       if (typeof st.opacity === 'number') styles.opacity = String(st.opacity);
       if (st.mixBlendMode) styles.mixBlendMode = st.mixBlendMode;
-      if (st.transform) {
+      if (isSurfaceNode && st.transform) {
         const trCss = transformToCss(st.transform);
         if (trCss) styles.transform = trCss;
       }
