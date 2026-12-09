@@ -291,7 +291,8 @@
     for (let i = 1; i < sorted.length; i++) {
       const n = sorted[i];
       const gap = n.layout.boundingBox.x - maxRight;
-      if (gap <= gapThreshold) {
+      const isDivBoundary = n.type === 'Divider' || current.some(c => c.type === 'Divider');
+      if (!isDivBoundary && gap <= gapThreshold) {
         current.push(n);
         maxRight = Math.max(maxRight, n.layout.boundingBox.x + n.layout.boundingBox.width);
       } else {
@@ -913,6 +914,16 @@
         spannedSkip,
         box: unionBox(band.map(n => n.layout.boundingBox))
       });
+    }
+
+    // Reject macro-grid if a column mixes drastically misaligned X starts (e.g. a right-aligned value 294px above a 217px sub-column)
+    for (let c = 0; c < colCount; c++) {
+      const cellStartXs = rawRows
+        .filter(r => r.cells[c].length > 0)
+        .map(r => Math.min(...r.cells[c].map(n => n.layout.boundingBox.x)));
+      if (cellStartXs.length >= 2 && (Math.max(...cellStartXs) - Math.min(...cellStartXs)) > 48) {
+        return null;
+      }
     }
 
     if (multiColRows < 2 || colRowCounts.some(cnt => cnt < 2)) return null;
@@ -1558,7 +1569,26 @@
           finalItems.push(single);
         } else {
           const byBandX = [...band].sort((a, b) => a.layout.boundingBox.x - b.layout.boundingBox.x);
-          const xGroups = groupByProjection(byBandX, 'x', 'width');
+          const rawXGroups = groupByProjection(byBandX, 'x', 'width');
+          const xGroups = [];
+          for (const g of rawXGroups) {
+            const prev = xGroups[xGroups.length - 1];
+            if (prev && !prev.some(n => n.type === 'Divider') && !g.some(n => n.type === 'Divider') && (prev.length >= 2 || g.length >= 2)) {
+              const prevBox = unionBox(prev.map(n => n.layout.boundingBox));
+              const gBox = unionBox(g.map(n => n.layout.boundingBox));
+              const hGap = gBox.x - (prevBox.x + prevBox.width);
+              const hasSubRowOverlap = prev.some(pn => g.some(gn => {
+                const pb = pn.layout.boundingBox;
+                const gb = gn.layout.boundingBox;
+                return Math.min(pb.y + pb.height, gb.y + gb.height) - Math.max(pb.y, gb.y) >= 4;
+              }));
+              if (hGap >= -2 && hGap <= 14 && hasSubRowOverlap) {
+                prev.push(...g);
+                continue;
+              }
+            }
+            xGroups.push(g);
+          }
           const rowItems = xGroups.map(g => {
             if (g.length === 1) return g[0];
             const col = inferLayoutTree(makeVirtualContainer(`col_${virtualCounter++}`, 'Box', g), false);

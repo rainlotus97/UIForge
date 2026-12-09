@@ -469,3 +469,31 @@ test('LayoutInfer guards isStyledTwoEndRow on left-aligned banners and HtmlEmitt
   assert.ok(!closeMatch[1].includes('background-color'), `Vector must not emit background-color, got: ${closeMatch[1]}`);
   assert.ok(!closeMatch[1].includes('border:'), `Vector must not emit border, got: ${closeMatch[1]}`);
 });
+
+test('LayoutInfer keeps full-width Row separate from 2-col Divider Row and keeps inline unit inside Column cell', () => {
+  const flatNodes = [
+    { id: 'c1', type: 'Box', boundingBox: { x: 0, y: 0, width: 388, height: 120 }, _paintOrder: 1, style: { fills: [{ type: 'solid', color: { value: '#181C2A' } }] } },
+    { id: 'div_top', type: 'Divider', boundingBox: { x: 24, y: 8, width: 340, height: 1 }, _paintOrder: 2 },
+    { id: 'lbl_top', type: 'Text', boundingBox: { x: 25, y: 20, width: 52, height: 14 }, _paintOrder: 3, text: { content: '有效波高', style: { fontSize: 13 } }, fallbackGlyphAssetId: 'g1' },
+    { id: 'val_top', type: 'Text', boundingBox: { x: 294, y: 18, width: 45, height: 15 }, _paintOrder: 4, text: { content: '0.2 m', style: { fontSize: 15 } }, fallbackGlyphAssetId: 'g2' },
+    { id: 'lbl_l', type: 'Text', boundingBox: { x: 25, y: 60, width: 52, height: 13 }, _paintOrder: 5, text: { content: '风浪高度', style: { fontSize: 13 } }, fallbackGlyphAssetId: 'g3' },
+    { id: 'val_l', type: 'Text', boundingBox: { x: 25, y: 84, width: 45, height: 15 }, _paintOrder: 6, text: { content: '0.2 m', style: { fontSize: 15 } }, fallbackGlyphAssetId: 'g4' },
+    { id: 'div_mid', type: 'Divider', boundingBox: { x: 194, y: 58, width: 1, height: 44 }, _paintOrder: 7 },
+    { id: 'lbl_r', type: 'Text', boundingBox: { x: 239, y: 60, width: 27, height: 13 }, _paintOrder: 8, text: { content: '风速', style: { fontSize: 13 } }, fallbackGlyphAssetId: 'g5' },
+    { id: 'val_r', type: 'Text', boundingBox: { x: 239, y: 84, width: 28, height: 15 }, _paintOrder: 9, text: { content: '4.5', style: { fontSize: 15 } }, fallbackGlyphAssetId: 'g6' },
+    { id: 'unit_r', type: 'Text', boundingBox: { x: 274, y: 89, width: 22, height: 10 }, _paintOrder: 10, text: { content: 'm/s', style: { fontSize: 11 } }, fallbackGlyphAssetId: 'g7' }
+  ];
+
+  const doc = LayoutInfer.buildIR2Document({ viewport: { width: 388, height: 120 }, assets: {}, flatNodes });
+  const card = doc.root.id === 'c1' ? doc.root : doc.root.children[0];
+  assert.equal(card.children.some(c => c.type === 'Grid'), false, 'Full-width row + 2-col Divider row must not fuse into Grid');
+  const rows = card.children.filter(c => c.type === 'Row');
+  assert.equal(rows.length, 2, 'Expected 2 independent Rows');
+  const secondRow = rows[1];
+  const divIdx = secondRow.children.findIndex(c => c.type === 'Divider');
+  assert.ok(divIdx > 0, 'Divider must remain a direct child between left and right columns');
+  const rightCol = secondRow.children[divIdx + 1];
+  assert.equal(rightCol.type, 'Column');
+  const unitRow = rightCol.children.find(c => c.type === 'Row');
+  assert.ok(unitRow && unitRow.children.some(c => c.id === 'unit_r'), 'Inline unit m/s must stay grouped inside right Column');
+});

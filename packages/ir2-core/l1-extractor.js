@@ -886,6 +886,7 @@
 
   function isCompactVectorGroup(el, box, layerName, getBoxFn, viewport = null) {
     if (box.width <= 0 || box.height <= 0) return false;
+    if ((box.width <= 3 && box.height >= 24) || (box.height <= 3 && box.width >= 24)) return false;
     const isSmall = box.width <= 64 && box.height <= 64;
     const isIllustration =
       !isSmall &&
