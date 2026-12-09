@@ -383,6 +383,7 @@
     const tSpread = spread(tops);
     const bSpread = spread(bottoms);
 
+    if (cSpread <= 4) return 'center';
     if (cSpread <= 8 && cSpread <= tSpread && cSpread <= bSpread) return 'center';
     if (tSpread <= 4 && tSpread < cSpread) return 'start';
     if (bSpread <= 4 && bSpread < cSpread) return 'end';
@@ -834,7 +835,8 @@
         grid: {
           templateColumns,
           justifyItems: 'stretch'
-        }
+        },
+        alignItems: 'center'
       },
       meta: { renderMode: 'native' },
       children: gridChildren

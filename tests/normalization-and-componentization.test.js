@@ -239,8 +239,11 @@ test('L1Extractor.isRectLikePath rejects wavy chart area-fill paths so charts ne
   const box = { x: 52, y: 260, width: 364, height: 85 };
   assert.equal(L1Extractor.isRectLikePath(chartAreaPath, box), false);
 
-  const relativePath = 'M0,0 l100,0 l0,40 l-100,0 z';
-  assert.equal(L1Extractor.isRectLikePath(relativePath, { x: 0, y: 0, width: 100, height: 40 }), false);
+  const relativeWavePath = 'M0,40 l40,-20 l40,15 l40,-30 l0,45 l-120,0 z';
+  assert.equal(L1Extractor.isRectLikePath(relativeWavePath, { x: 0, y: 5, width: 120, height: 45 }), false);
+
+  const bezierSocArea = 'M50,200 C120,250 180,260 250,180 C320,120 380,100 420,90 L420,280 L50,280 Z';
+  assert.equal(L1Extractor.isRectLikePath(bezierSocArea, { x: 50, y: 90, width: 370, height: 190 }), false);
 });
 
 test('LayoutInfer separates vertical scrollbar as overlay and infers row-by-row layout instead of column-by-column', () => {
@@ -283,4 +286,11 @@ test('LayoutInfer separates vertical scrollbar as overlay and infers row-by-row 
   assert.ok(isRowByRow, `Expected 4 row-by-row Rows or 2-col 4-row Grid, got ${(doc.root.children || []).map(c => c.type).join(',')}`);
   const scrollbarNode = (doc.root.children || []).find(c => c.id === 'scrollbar');
   assert.equal(scrollbarNode?.layout?.position, 'absolute');
+  if (grid) {
+    assert.equal(grid.layout.alignItems, 'center');
+    const firstValBox = grid.children.find(c => c.id === 'val_box_0');
+    assert.equal(firstValBox?.layout?.alignItems, 'center');
+    assert.equal(firstValBox?.layout?.padding?.top || 0, 0);
+    assert.equal(firstValBox?.layout?.padding?.bottom || 0, 0);
+  }
 });

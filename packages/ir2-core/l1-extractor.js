@@ -193,18 +193,99 @@
     if (!d || !box || box.width <= 0 || box.height <= 0) return false;
     const subpaths = String(d).trim().split(/(?=[Mm])/).map(s => s.trim()).filter(Boolean);
     if (subpaths.length !== 1) return false;
-    if (!subpaths[0].startsWith('M')) return false;
-    const parsed = extractSubpathEndpoints(subpaths[0]);
-    if (!parsed || parsed.relative) return false;
-    const pts = parsed.pts;
-    // Rectangles / rounded-rects / chamfered cards have 4..16 vertices; chart curves/area fills have many more
-    if (pts.length < 4 || pts.length > 16) return false;
+    const sub = subpaths[0];
+    if (!sub.startsWith('M')) return false;
 
+    const tokens = sub.match(/[MLHVCSQTAZmlhvcsqtaz]|[-+]?(?:\d*\.\d+|\d+\.?)(?:[eE][-+]?\d+)?/g);
+    if (!tokens || tokens.length < 4) return false;
+
+    // Must be explicitly closed with Z/z (open curves are strokes/charts, never rects)
+    const isClosed = tokens.some(t => t === 'Z' || t === 'z');
+    if (!isClosed) return false;
+
+    // Validate segment-by-segment: a rounded rect has only axis-aligned L/H/V edges and <= 4 small corner curves
+    let cx = 0, cy = 0;
+    let i = 0;
+    let cmd = '';
+    let curveCount = 0;
+    const minDim = Math.min(box.width, box.height);
+    const maxCornerSpan = Math.max(4, minDim * 0.55);
+    const pts = [];
+
+    while (i < tokens.length) {
+      if (/^[MLHVCSQTAZmlhvcsqtaz]$/.test(tokens[i])) {
+        cmd = tokens[i++];
+        if (cmd === 'Z' || cmd === 'z') continue;
+      }
+      const isRel = cmd === cmd.toLowerCase();
+      const C = cmd.toUpperCase();
+      if (C === 'H' && i < tokens.length) {
+        const v = parseFloat(tokens[i++]);
+        if (!Number.isFinite(v)) return false;
+        cx = isRel ? cx + v : v;
+        pts.push({ x: cx, y: cy });
+      } else if (C === 'V' && i < tokens.length) {
+        const v = parseFloat(tokens[i++]);
+        if (!Number.isFinite(v)) return false;
+        cy = isRel ? cy + v : v;
+        pts.push({ x: cx, y: cy });
+      } else if (C === 'C' && i + 5 < tokens.length) {
+        i += 4;
+        const nx = (isRel ? cx : 0) + parseFloat(tokens[i++]);
+        const ny = (isRel ? cy : 0) + parseFloat(tokens[i++]);
+        if (!Number.isFinite(nx) || !Number.isFinite(ny)) return false;
+        curveCount++;
+        if (curveCount > 4) return false;
+        if (Math.abs(nx - cx) > maxCornerSpan || Math.abs(ny - cy) > maxCornerSpan) return false;
+        cx = nx; cy = ny;
+        pts.push({ x: cx, y: cy });
+      } else if ((C === 'Q' || C === 'S') && i + 3 < tokens.length) {
+        i += 2;
+        const nx = (isRel ? cx : 0) + parseFloat(tokens[i++]);
+        const ny = (isRel ? cy : 0) + parseFloat(tokens[i++]);
+        if (!Number.isFinite(nx) || !Number.isFinite(ny)) return false;
+        curveCount++;
+        if (curveCount > 4) return false;
+        if (Math.abs(nx - cx) > maxCornerSpan || Math.abs(ny - cy) > maxCornerSpan) return false;
+        cx = nx; cy = ny;
+        pts.push({ x: cx, y: cy });
+      } else if (C === 'A' && i + 6 < tokens.length) {
+        i += 5;
+        const nx = (isRel ? cx : 0) + parseFloat(tokens[i++]);
+        const ny = (isRel ? cy : 0) + parseFloat(tokens[i++]);
+        if (!Number.isFinite(nx) || !Number.isFinite(ny)) return false;
+        curveCount++;
+        if (curveCount > 4) return false;
+        if (Math.abs(nx - cx) > maxCornerSpan || Math.abs(ny - cy) > maxCornerSpan) return false;
+        cx = nx; cy = ny;
+        pts.push({ x: cx, y: cy });
+      } else if (i + 1 < tokens.length) {
+        const nx = (isRel ? cx : 0) + parseFloat(tokens[i++]);
+        const ny = (isRel ? cy : 0) + parseFloat(tokens[i++]);
+        if (!Number.isFinite(nx) || !Number.isFinite(ny)) return false;
+        if (C === 'L') {
+          const dx = Math.abs(nx - cx);
+          const dy = Math.abs(ny - cy);
+          // Allow up to 4 small corner chamfers, reject diagonal chart slopes / triangles / waves
+          if (dx > 2 && dy > 2) {
+            curveCount++;
+            if (curveCount > 4 || dx > maxCornerSpan || dy > maxCornerSpan) return false;
+          }
+        }
+        cx = nx; cy = ny;
+        pts.push({ x: cx, y: cy });
+        if (C === 'M') cmd = isRel ? 'l' : 'L';
+      } else {
+        break;
+      }
+    }
+
+    if (pts.length < 4 || pts.length > 16) return false;
     let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
     let sum = 0;
-    for (let i = 0; i < pts.length; i++) {
-      const a = pts[i];
-      const b = pts[(i + 1) % pts.length];
+    for (let j = 0; j < pts.length; j++) {
+      const a = pts[j];
+      const b = pts[(j + 1) % pts.length];
       if (a.x < minX) minX = a.x;
       if (a.y < minY) minY = a.y;
       if (a.x > maxX) maxX = a.x;
@@ -214,16 +295,6 @@
     const polyW = maxX - minX;
     const polyH = maxY - minY;
     if (polyW <= 0 || polyH <= 0) return false;
-
-    // Every vertex of a rect/rounded-rect/chamfered card lies near the perimeter of its bounding box
-    const edgeTolX = Math.max(2, polyW * 0.22);
-    const edgeTolY = Math.max(2, polyH * 0.22);
-    for (const p of pts) {
-      const nearX = (p.x - minX) <= edgeTolX || (maxX - p.x) <= edgeTolX;
-      const nearY = (p.y - minY) <= edgeTolY || (maxY - p.y) <= edgeTolY;
-      if (!nearX && !nearY) return false;
-    }
-
     const shoelaceArea = 0.5 * Math.abs(sum);
     return (shoelaceArea / (polyW * polyH)) >= 0.72;
   }

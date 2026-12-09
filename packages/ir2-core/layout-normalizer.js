@@ -147,13 +147,25 @@
           if (topOv > 0 && p.top > 0) p.top = Math.max(0, round(p.top - topOv, 1));
           if (botOv > 0 && p.bottom > 0) p.bottom = Math.max(0, round(p.bottom - botOv, 1));
         } else if (node.type === 'Row' && (L.alignItems === 'center' || !L.alignItems)) {
-          let maxOv = 0;
-          for (const ch of flowChildren) {
-            maxOv = Math.max(maxOv, getNodeVerticalOverhang(ch));
-          }
-          if (maxOv > 0) {
-            if (p.top > 0) p.top = Math.max(0, round(p.top - maxOv, 1));
-            if (p.bottom > 0) p.bottom = Math.max(0, round(p.bottom - maxOv, 1));
+          // Priority 1: Flex vertical centering (alignItems: 'center') handles vertical positioning
+          // without adding top/bottom padding that would double-count with Text lineHeight and blow up rowHeight.
+          const hasHeightConstraint = L.minHeight?.mode === 'fixed' || L.height?.mode === 'fixed';
+          const isStyledCenterBox = pBox.height > 0 && L.height?.mode !== 'fill' && Boolean(node.style?.fills?.length || node.style?.border) && flowChildren.every(c => (c.layout?.boundingBox?.height || 0) <= pBox.height);
+          if (pBox.height > 0 && (hasHeightConstraint || isStyledCenterBox)) {
+            if (!hasHeightConstraint) {
+              L.minHeight = { mode: 'fixed', value: pBox.height };
+            }
+            p.top = 0;
+            p.bottom = 0;
+          } else {
+            let maxOv = 0;
+            for (const ch of flowChildren) {
+              maxOv = Math.max(maxOv, getNodeVerticalOverhang(ch));
+            }
+            if (maxOv > 0) {
+              if (p.top > 0) p.top = Math.max(0, round(p.top - maxOv, 1));
+              if (p.bottom > 0) p.bottom = Math.max(0, round(p.bottom - maxOv, 1));
+            }
           }
         }
 
