@@ -1658,8 +1658,29 @@
       }
       node.layout.padding = pad;
       node.layout.alignItems = rowBuilt.layout.alignItems;
-      if (rowBuilt.layout.justifyContent) node.layout.justifyContent = rowBuilt.layout.justifyContent;
-      if (rowBuilt.layout.gap !== undefined) node.layout.gap = rowBuilt.layout.gap;
+      // For styled 2-child containers (e.g. [value ... unit] input boxes), prefer space-between
+      // over a huge rigid pixel gap so wider text values never get crushed into ellipsis.
+      const rightChild = rowBuilt.children[1];
+      const rightEdgeGap = rightChild ? ((pBox.x + pBox.width) - (rightChild.layout.boundingBox.x + rightChild.layout.boundingBox.width)) : Infinity;
+      const isStyledTwoEndRow =
+        rowBuilt.children.length === 2 &&
+        !rowBuilt.layout.justifyContent &&
+        (rowBuilt.layout.gap || 0) >= 24 &&
+        rightEdgeGap <= Math.max(36, pBox.width * 0.22) &&
+        Boolean(node.style?.fills?.length || node.style?.border);
+      if (isStyledTwoEndRow) {
+        node.layout.justifyContent = 'space-between';
+        node.layout.gap = 8;
+        for (const ch of rowBuilt.children) {
+          if (ch.type === 'Text') {
+            ch.layout.flexShrink = 0;
+            delete ch.layout.minWidth;
+          }
+        }
+      } else {
+        if (rowBuilt.layout.justifyContent) node.layout.justifyContent = rowBuilt.layout.justifyContent;
+        if (rowBuilt.layout.gap !== undefined) node.layout.gap = rowBuilt.layout.gap;
+      }
       if (!isRoot) node.layout.maxWidth = { mode: 'percent', value: 100 };
 
       if (overlays.length > 0) node.layout.position = 'relative';

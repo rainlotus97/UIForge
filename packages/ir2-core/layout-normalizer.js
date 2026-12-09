@@ -80,11 +80,15 @@
       return 0;
     }
     if (node.type === 'Row' && Array.isArray(node.children) && node.children.length > 0) {
+      const rowH = node.layout?.boundingBox?.height || 0;
       let maxOv = 0;
       for (const ch of node.children) {
         if (ch.type === 'Text') {
-          const ov = getNodeVerticalOverhang(ch);
-          if (ov > maxOv) maxOv = ov;
+          const lh = ch.text?.style?.lineHeight?.value || 0;
+          // Only count overhang if the Text line-box actually extends beyond the Row's own boundingBox
+          if (lh > rowH) {
+            maxOv = Math.max(maxOv, round((lh - rowH) / 2, 1));
+          }
         }
       }
       return maxOv;
@@ -235,8 +239,8 @@
         }
       }
 
-      // 4. Budget Conservation Guard: ensure padding + children + gaps + border <= parentBox
-      if (pBox.height > 0 && node.type === 'Column') {
+      // 4. Budget Conservation Guard: only trim fixed-height containers so hug-height cards never shift children upward
+      if (pBox.height > 0 && node.type === 'Column' && L.height?.mode === 'fixed') {
         const padT = L.padding?.top || 0;
         const padB = L.padding?.bottom || 0;
         let childrenH = 0;
