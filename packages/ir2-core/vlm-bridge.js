@@ -619,7 +619,7 @@
           const hErr = Math.abs(probe.mh - singleTargetH) / singleTargetH;
           const wErr = Math.abs(probe.mw - tw) / tw;
           const dErr = Math.abs(probe.density - svgDensity);
-          const fwPrior = fw === 400 ? 0 : (fw >= 600 ? 0.025 : 0.01);
+          const fwPrior = fw === 400 ? 0 : (fw === 500 ? 0.025 : 0.065);
           const total = hErr * 1.4 + wErr * 1.2 + dErr * 2.6 + fwPrior;
           if (total < bestCombined) {
             bestCombined = total;

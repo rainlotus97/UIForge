@@ -294,3 +294,39 @@ test('LayoutInfer separates vertical scrollbar as overlay and infers row-by-row 
     assert.equal(firstValBox?.layout?.padding?.bottom || 0, 0);
   }
 });
+
+test('L1Extractor rejects small triangle arrow from Box, VlmBridge avoids false bold, and tall single-child header aligns start', () => {
+  const arrowD = 'M 0 0 L 12 0 L 6 8 Z';
+  assert.equal(L1Extractor.isRectLikePath(arrowD, { width: 12, height: 8 }), false);
+
+  const measureFn = (fs, fw, str) => ({
+    actualBoundingBoxAscent: fs * 0.78,
+    actualBoundingBoxDescent: fs * 0.14,
+    actualBoundingBoxLeft: 0,
+    actualBoundingBoxRight: str.length * fs * (fw >= 600 ? 0.96 : 0.92),
+    width: str.length * fs * (fw >= 600 ? 0.96 : 0.92)
+  });
+  const densityProbeFn = (fs, fw, str) => ({
+    mh: fs * 0.92,
+    mw: str.length * fs * 0.92,
+    density: fw === 400 ? 0.22 : (fw === 500 ? 0.26 : 0.34)
+  });
+  // Even with slightly higher svgDensity (0.24 vs 0.22), Regular 400 should not jump to 600
+  const fitted = VlmBridge.fitTextMetricsSync(measureFn, '船舶信息', { width: 68, height: 17 }, densityProbeFn, 0.24);
+  assert.equal(fitted.fontWeight, 400);
+
+  // Tall header glow box (200x80) with left-aligned title (x=24, w=148 -> leftGap=24, rightGap=28)
+  const doc = LayoutInfer.buildIR2Document({
+    viewport: { width: 460, height: 300 },
+    assets: {},
+    flatNodes: [
+      { id: 'card', type: 'Box', boundingBox: { x: 0, y: 0, width: 460, height: 300 }, style: { fills: [{ type: 'solid', color: { value: '#111827' } }] } },
+      { id: 'glow_hdr', type: 'Box', boundingBox: { x: 0, y: 0, width: 200, height: 80 }, style: { fills: [{ type: 'solid', color: { value: '#1D4ED8' } }] } },
+      { id: 'title', type: 'Text', boundingBox: { x: 24, y: 28, width: 148, height: 24 }, text: { content: '12h告警统计', style: { fontSize: 22, fontWeight: 400, lineHeight: { value: 28, unit: 'px' }, fill: { type: 'solid', color: { value: '#FFFFFF' } } } } },
+      { id: 'body', type: 'Box', boundingBox: { x: 24, y: 100, width: 412, height: 180 }, style: { fills: [{ type: 'solid', color: { value: '#1E293B' } }] } }
+    ]
+  });
+  const card = (doc.root.children || []).find(c => c.id === 'card') || doc.root;
+  const hdr = (card.children || []).find(c => c.id === 'glow_hdr');
+  assert.equal(hdr?.layout?.justifyContent, 'start');
+});

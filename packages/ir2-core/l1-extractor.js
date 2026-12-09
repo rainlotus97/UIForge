@@ -209,7 +209,8 @@
     let cmd = '';
     let curveCount = 0;
     const minDim = Math.min(box.width, box.height);
-    const maxCornerSpan = Math.max(4, minDim * 0.55);
+    const isSmallShape = box.width <= 24 && box.height <= 24;
+    const maxCornerSpan = isSmallShape ? Math.min(3.5, minDim * 0.35) : Math.max(4, minDim * 0.55);
     const pts = [];
 
     while (i < tokens.length) {
@@ -267,7 +268,8 @@
           const dx = Math.abs(nx - cx);
           const dy = Math.abs(ny - cy);
           // Allow up to 4 small corner chamfers, reject diagonal chart slopes / triangles / waves
-          if (dx > 2 && dy > 2) {
+          if (dx > 1.5 && dy > 1.5) {
+            if (isSmallShape) return false;
             curveCount++;
             if (curveCount > 4 || dx > maxCornerSpan || dy > maxCornerSpan) return false;
           }
@@ -1101,7 +1103,7 @@
                 ...(glyphAssetId ? { fallbackGlyphAssetId: glyphAssetId, ocrConfidence: 0 } : { ocrConfidence: 1 }),
                 style: {
                   fontSize: estFs,
-                  fontWeight: estFs >= 17 ? 600 : 400,
+                  fontWeight: estFs >= 22 ? 600 : 400,
                   lineHeight: { value: round(estFs * 1.3, 1), unit: 'px' },
                   fill
                 }
@@ -1141,7 +1143,7 @@
               ...(glyphAssetId ? { fallbackGlyphAssetId: glyphAssetId, ocrConfidence: 0 } : { ocrConfidence: 1 }),
               style: {
                 fontSize: estFs,
-                fontWeight: estFs >= 17 ? 600 : 400,
+                fontWeight: estFs >= 22 ? 600 : 400,
                 lineHeight: { value: round(estFs * 1.3, 1), unit: 'px' },
                 fill
               }
@@ -1492,7 +1494,7 @@
             ...(glyphAssetId ? { fallbackGlyphAssetId: glyphAssetId, ocrConfidence: 0 } : { ocrConfidence: 1 }),
             style: {
               fontSize: estFs,
-              fontWeight: estFs >= 17 ? 600 : 400,
+              fontWeight: estFs >= 22 ? 600 : 400,
               lineHeight: { value: round(estFs * 1.3, 1), unit: 'px' },
               fill
             }

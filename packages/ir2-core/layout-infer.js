@@ -223,10 +223,11 @@
         for (const ch of node.children) {
           const isChildless = !ch.children || ch.children.length === 0;
           const hasFills = Boolean(ch.style?.fills?.length);
+          const hasBorder = Boolean(ch.style?.border);
           const sameBounds = ch.layout?.boundingBox && boxesMatch(pBox, ch.layout.boundingBox, 3);
-          if (isChildless && hasFills && sameBounds && (ch.type === 'Box' || ch.type === 'Vector')) {
+          if (isChildless && (hasFills || hasBorder) && sameBounds && (ch.type === 'Box' || ch.type === 'Vector')) {
             node.style = node.style || {};
-            node.style.fills = [...(node.style.fills || []), ...ch.style.fills];
+            if (hasFills) node.style.fills = [...(node.style.fills || []), ...ch.style.fills];
             if (!node.style.borderRadius && ch.style.borderRadius) node.style.borderRadius = ch.style.borderRadius;
             if (!node.style.border && ch.style.border) node.style.border = ch.style.border;
             continue;
@@ -1447,7 +1448,7 @@
       node.layout.justifyContent = 'center';
       const leftGap = child.layout.boundingBox.x - pBox.x;
       const rightGap = (pBox.x + pBox.width) - (child.layout.boundingBox.x + child.layout.boundingBox.width);
-      if (Math.abs(leftGap - rightGap) > 6) {
+      if (pBox.height > 56 || Math.abs(leftGap - rightGap) > 6) {
         node.layout.justifyContent = leftGap <= rightGap ? 'start' : 'end';
       }
       adaptPillOrButtonSizing(node);
