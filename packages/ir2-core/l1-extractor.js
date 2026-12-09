@@ -576,6 +576,21 @@
     const fontStyle = el.getAttribute('font-style') || cs.fontStyle;
     const textDecoration = el.getAttribute('text-decoration') || cs.textDecoration;
 
+    let explicitLineHeight;
+    const rawLh = el.getAttribute('line-height') || (cs.lineHeight && cs.lineHeight !== 'normal' ? cs.lineHeight : '');
+    if (rawLh) {
+      const lhStr = String(rawLh).trim();
+      const parsedLh = parseFloat(lhStr);
+      if (Number.isFinite(parsedLh) && parsedLh > 0) {
+        const lhPx = lhStr.endsWith('px') || lhStr.endsWith('pt')
+          ? parsedLh * fontScale
+          : (lhStr.endsWith('em') || parsedLh <= 4 ? parsedLh * baseFontSize : parsedLh * fontScale);
+        if (lhPx >= baseFontSize * 0.9) {
+          explicitLineHeight = { value: round(lhPx, 1), unit: 'px' };
+        }
+      }
+    }
+
     const extraBaseStyle = {
       ...(textAlign ? { textAlign } : {}),
       ...(Number.isFinite(letterSpacing) && letterSpacing !== 0 ? { letterSpacing } : {}),
@@ -593,6 +608,7 @@
           ...(baseFontFamily && baseFontFamily.length ? { fontFamily: baseFontFamily } : {}),
           fontSize: baseFontSize,
           fontWeight: baseFw,
+          ...(explicitLineHeight ? { lineHeight: explicitLineHeight } : {}),
           fontVariantNumeric: isNumeric ? 'tabular-nums' : 'normal',
           ...extraBaseStyle,
           fill: baseFill
@@ -603,6 +619,7 @@
     const spans = [];
     let prevY = el.getAttribute('y') ? parseFloat(el.getAttribute('y')) : null;
     let combinedContent = '';
+    const lineSteps = [];
 
     for (let idx = 0; idx < tspans.length; idx++) {
       const ts = tspans[idx];
@@ -613,6 +630,10 @@
       const tsY = ts.getAttribute('y') !== null ? parseFloat(ts.getAttribute('y')) : null;
       const tsDy = parseSvgOffsetPx(ts.getAttribute('dy'), rawFs || 14) || 0;
       const needsNewline = idx > 0 && ((tsY !== null && prevY !== null && tsY > prevY + 2) || tsDy > 2);
+      if (needsNewline) {
+        const step = (tsY !== null && prevY !== null && tsY > prevY + 2) ? (tsY - prevY) : tsDy;
+        if (step > 0) lineSteps.push(step * fontScale);
+      }
       if (tsY !== null) prevY = tsY;
       if (needsNewline) {
         partText = '\n' + partText;
@@ -650,6 +671,14 @@
     const trimmed = combinedContent.trim();
     if (!trimmed) return null;
 
+    if (!explicitLineHeight && lineSteps.length > 0) {
+      const sortedSteps = [...lineSteps].sort((a, b) => a - b);
+      const medianStep = sortedSteps[Math.floor(sortedSteps.length / 2)];
+      if (medianStep >= baseFontSize * 0.9) {
+        explicitLineHeight = { value: round(medianStep, 1), unit: 'px' };
+      }
+    }
+
     return {
       content: trimmed,
       spans: spans.length > 1 || spans.some(s => s.styleOverride) ? spans : undefined,
@@ -657,6 +686,7 @@
         ...(baseFontFamily && baseFontFamily.length ? { fontFamily: baseFontFamily } : {}),
         fontSize: baseFontSize,
         fontWeight: baseFw,
+        ...(explicitLineHeight ? { lineHeight: explicitLineHeight } : {}),
         fontVariantNumeric: /^[\d:.,°%\s+-]+$/.test(trimmed) ? 'tabular-nums' : 'normal',
         ...extraBaseStyle,
         fill: baseFill
@@ -1046,6 +1076,32 @@
           return;
         }
 
+        const isExplicitCanvas = tag === 'g' && (
+          el.getAttribute('data-role') === 'canvas' ||
+          /^(chart|graph|gauge|canvas|wave|plot|sparkline)/i.test(layerName || '')
+        );
+        if (isExplicitCanvas && box.width >= 16 && box.height >= 16) {
+          const id = `canvas_${boxIdx++}`;
+          const xml = serializeSvgFragment(el, rootSvg, inheritedCtx.opacity, rootRect);
+          const assetId = registerSvgAsset(assets, xml, rawBox, rootSvg);
+          recordRaw(id, el, box, { kind: 'canvas_region', groupId: inheritedCtx.groupId });
+          flatItems.push({
+            id,
+            name: layerName || 'CanvasRegion',
+            type: 'Canvas',
+            boundingBox: box,
+            media: { assetId },
+            trustLevel: 'untrusted_visual',
+            canvasHint: `Complex graphic/chart region (${layerName || id}) — inspect visual reference and implement with native Canvas/Chart`,
+            ...(inheritedCtx.clipBox ? { _clipBox: inheritedCtx.clipBox } : {}),
+            _paintOrder: paintOrder++,
+            _rawIds: [id],
+            _groupId: inheritedCtx.groupId || layerName,
+            unparsedEffects: []
+          });
+          return;
+        }
+
         if (tag === 'g' && isCompactVectorGroup(el, box, layerName, getBox)) {
           const id = `icon_${iconIdx++}`;
           const xml = serializeSvgFragment(el, rootSvg, inheritedCtx.opacity, rootRect);
@@ -1400,12 +1456,19 @@
       // 10. Remaining vector primitives -> Vector fragment
       const id = `icon_${iconIdx++}`;
       const isLargeOrBlurredDeco = box.width > 64 || box.height > 64 || Boolean(style?.filters?.some(f => f.type === 'blur' && f.radius >= 2));
+      const isClosedFillShape = hasFill && (
+        tag === 'rect' || tag === 'circle' || tag === 'ellipse' ||
+        (tag === 'path' && isRectLikePath(d, box)) ||
+        (tag === 'polygon' && isPolygonRectLike(el, box))
+      );
       recordRaw(id, el, box, { kind: 'vector_fragment', groupId: inheritedCtx.groupId });
       flatItems.push({
         id,
         name: layerName,
         type: 'Vector',
         boundingBox: box,
+        ...(style && (isClosedFillShape || hasFill) ? { style } : {}),
+        ...(isClosedFillShape ? { _isClosedFillShape: true } : {}),
         ...(isLargeOrBlurredDeco ? { isDecoration: true } : {}),
         ...(inheritedCtx.clipBox ? { _clipBox: inheritedCtx.clipBox } : {}),
         _paintOrder: paintOrder++,
@@ -1547,6 +1610,8 @@
           name: a.name || a._groupId,
           type: 'Vector',
           boundingBox: uBox,
+          ...(a.style ? { style: a.style } : {}),
+          ...(a._isClosedFillShape ? { _isClosedFillShape: true } : {}),
           ...(a.isDecoration ? { isDecoration: true } : {}),
           ...(a._clipBox ? { _clipBox: a._clipBox } : {}),
           _paintOrder: a._paintOrder,
@@ -1560,7 +1625,12 @@
       }
     }
 
-    return { viewport, assets, flatNodes: mergedNodes, rawRegistry };
+    const rootCs = getComputedStyleSafe(rootSvg, rootSvg);
+    const rootBgRaw = rootCs.backgroundColor || rootSvg.style?.backgroundColor || rootSvg.getAttribute('background') || '';
+    const rootBgColor = normalizeColor(rootBgRaw);
+    const rootBackground = rootBgColor ? [{ type: 'solid', color: { value: rootBgColor } }] : undefined;
+
+    return { viewport, assets, flatNodes: mergedNodes, rawRegistry, ...(rootBackground ? { rootBackground } : {}) };
   }
 
   return {

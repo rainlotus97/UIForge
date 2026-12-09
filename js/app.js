@@ -17,7 +17,7 @@
   const { emitArkUI } = ns.ArkUiEmitter;
   const { emitSwiftUI } = ns.SwiftUiEmitter;
   const { emitCompose } = ns.ComposeEmitter;
-  const { emitAgentHandoff } = ns.HandoffEmitter;
+  const { emitAgentHandoff, emitCompactBlueprint } = ns.HandoffEmitter;
   const { buildZip, base64DataUrlToBytes } = ns.ZipBuilder;
   const { measureDomSnapshot, verifyFidelity } = ns.DiffEngine;
 
@@ -418,6 +418,7 @@
     setStatus('正在打包 Agent 交付包 (PNG + 标注图 + 多端代码 + IR2 树)...');
     const emitOpts = currentEmitOptions(state.irDoc);
     const md = emitAgentHandoff(state.irDoc, emitOpts);
+    const blueprintJson = JSON.stringify(emitCompactBlueprint(state.irDoc), null, 2);
     const htmlCode = emitHtmlDocument(state.irDoc, emitOpts);
     const arkCode = emitArkUI(state.irDoc, emitOpts);
     const swiftCode = emitSwiftUI(state.irDoc, emitOpts);
@@ -427,6 +428,8 @@
     const [cleanDataUrl, annotatedDataUrl] = await Promise.all([
       exportPng(state.rawSvg, state.l1Scene.flatNodes, state.l1Scene.viewport, {
         annotated: false,
+        stripArtboardBg: true,
+        tightCrop: true,
         download: false
       }),
       exportPng(state.rawSvg, state.l1Scene.flatNodes, state.l1Scene.viewport, {
@@ -440,6 +443,7 @@
       { name: 'ground-truth.png', data: base64DataUrlToBytes(cleanDataUrl) },
       { name: 'annotated-for-ocr.png', data: base64DataUrlToBytes(annotatedDataUrl) },
       { name: 'AGENT_HANDOFF.md', data: md },
+      { name: 'blueprint-ir2-lite.json', data: blueprintJson },
       { name: 'design-ir2.json', data: irJson },
       { name: 'code/index.html', data: htmlCode },
       { name: 'code/Component.ets', data: arkCode },

@@ -547,6 +547,14 @@
         return el;
       }
 
+      if (node.type === 'Canvas') {
+        el.dataset.trust = 'untrusted_visual';
+        if (node.meta?.canvasHint) el.title = node.meta.canvasHint;
+        const asset = node.media?.assetId ? assets[node.media.assetId] : null;
+        if (asset?.content) el.innerHTML = asset.content;
+        return el;
+      }
+
       if (node.type === 'Vector' && node.media?.assetId) {
         const asset = assets[node.media.assetId];
         el.style.display = 'inline-flex';
@@ -668,6 +676,12 @@
             inner = escapeXml(node.text.content);
           }
         }
+      } else if (node.type === 'Canvas') {
+        styles.display = 'inline-flex';
+        styles.alignItems = 'center';
+        styles.justifyContent = 'center';
+        styles.flexShrink = '0';
+        inner = (node.media?.assetId && assets[node.media.assetId]?.content) || '';
       } else if (node.type === 'Vector' && node.media?.assetId) {
         styles.display = 'inline-flex';
         styles.alignItems = 'center';
@@ -689,9 +703,10 @@
 
       const clsAttr = classes.length ? ` class="${classes.join(' ')}"` : '';
       const trigAttr = triggerState ? ` data-ir-trigger-state="${escapeXml(triggerState.id)}"` : '';
+      const trustAttr = node.type === 'Canvas' ? ' data-trust="untrusted_visual"' : '';
       const styleStr = styleMapToInlineCss(styles);
 
-      return `<div data-ir-id="${escapeXml(node.id)}" data-ir-type="${escapeXml(node.type)}"${clsAttr}${trigAttr} style="${escapeXml(styleStr)}">${inner}</div>`;
+      return `<div data-ir-id="${escapeXml(node.id)}" data-ir-type="${escapeXml(node.type)}"${clsAttr}${trigAttr}${trustAttr} style="${escapeXml(styleStr)}">${inner}</div>`;
     }
 
     const rawRootHtml = renderNodeHtml(resolvedDoc.root, null, rootBox, true);

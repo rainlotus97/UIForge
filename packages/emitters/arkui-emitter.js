@@ -97,7 +97,19 @@
       const initVal = st.kind === 'switch' ? (st.defaultActive ? 'false' : 'true') : (st.defaultActive ? 'true' : 'false');
       lines.push(`  @State ${varName}: boolean = ${initVal};`);
     }
-    if (isProportionalScale) {
+    if (isProportionalScale && options.componentScale) {
+      lines.push(`    Stack({ alignContent: Alignment.TopStart }) {`);
+      lines.push(`      Column() {`);
+      emitNode(irDoc.root, null, 4);
+      lines.push(`      }`);
+      lines.push(`        .width(${designW})`);
+      lines.push(`        .height(${designH})`);
+      lines.push(`        .scale({ x: this.designScale, y: this.designScale, centerX: 0, centerY: 0 })`);
+      lines.push(`    }`);
+      lines.push(`      .width('100%')`);
+      lines.push(`      .aspectRatio(${round(designW / designH, 4)})`);
+      lines.push(`      .onAreaChange((_old, area) => { const w = Number(area.width); if (w > 0) this.windowWidthVp = w; })`);
+    } else if (isProportionalScale) {
       lines.push(`  @StorageProp('windowWidthVp') windowWidthVp: number = ${initVpW};`);
       lines.push('');
       lines.push('  private get designScale(): number {');
@@ -294,6 +306,7 @@
         const ts = node.text.style || {};
         lines.push(`${indent}Text(${JSON.stringify(node.text.content)})`);
         if (ts.fontSize) lines.push(`${indent}  .fontSize(${ts.fontSize})`);
+        if (ts.lineHeight?.value) lines.push(`${indent}  .lineHeight(${ts.lineHeight.value})`);
         if (ts.fontWeight) lines.push(`${indent}  .fontWeight(${mapFontWeight(ts.fontWeight)})`);
         if (ts.fill?.type === 'solid') lines.push(`${indent}  .fontColor(${arkColor(ts.fill.color.value)})`);
         if (ts.textAlign === 'center') lines.push(`${indent}  .textAlign(TextAlign.Center)`);
@@ -303,6 +316,14 @@
           lines.push(`${indent}  .maxLines(${ov.maxLines || 1})`);
           lines.push(`${indent}  .textOverflow({ overflow: TextOverflow.Ellipsis })`);
         }
+        emitModifiers(node, parentType, indent, { parentBox });
+        return;
+      }
+
+      if (node.type === 'Canvas') {
+        lines.push(`${indent}// [AI_UNTRUSTED_VISUAL] ${node.meta?.canvasHint || 'Complex graphic/chart — implement via native CanvasRenderingContext2D'}`);
+        lines.push(`${indent}Canvas(this.canvasCtx_${node.id.replace(/[^a-zA-Z0-9_]/g, '_')})`);
+        lines.push(`${indent}  .onReady(() => { /* Draw from ground-truth.png visual reference */ })`);
         emitModifiers(node, parentType, indent, { parentBox });
         return;
       }
@@ -438,7 +459,19 @@
       emitFlowBody(indent, depth, true, children);
     }
 
-    if (isProportionalScale) {
+    if (isProportionalScale && options.componentScale) {
+      lines.push(`    Stack({ alignContent: Alignment.TopStart }) {`);
+      lines.push(`      Column() {`);
+      emitNode(irDoc.root, null, 4);
+      lines.push(`      }`);
+      lines.push(`        .width(${designW})`);
+      lines.push(`        .height(${designH})`);
+      lines.push(`        .scale({ x: this.designScale, y: this.designScale, centerX: 0, centerY: 0 })`);
+      lines.push(`    }`);
+      lines.push(`      .width('100%')`);
+      lines.push(`      .aspectRatio(${round(designW / designH, 4)})`);
+      lines.push(`      .onAreaChange((_old, area) => { const w = Number(area.width); if (w > 0) this.windowWidthVp = w; })`);
+    } else if (isProportionalScale) {
       lines.push(`    Stack({ alignContent: Alignment.TopStart }) {`);
       lines.push(`      Column() {`);
       emitNode(irDoc.root, null, 4);

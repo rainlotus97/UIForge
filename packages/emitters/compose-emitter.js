@@ -161,6 +161,7 @@
         const ov = node.text.overflowPolicy;
         const extraArgs = [];
         if (ts.fontSize) extraArgs.push(`fontSize = ${ts.fontSize}.sp`);
+        if (ts.lineHeight?.value) extraArgs.push(`lineHeight = ${ts.lineHeight.value}.sp`);
         if (ts.fontWeight) extraArgs.push(`fontWeight = ${composeWeight(ts.fontWeight)}`);
         if (ts.fill?.type === 'solid') extraArgs.push(`color = ${composeColor(ts.fill.color.value)}`);
         if (ov?.mode === 'nowrap') {
@@ -177,6 +178,14 @@
           lines.push(`${indent}  ${arg}${idx < extraArgs.length - 1 ? ',' : ''}`);
         });
         lines.push(`${indent})`);
+        return;
+      }
+
+      if (node.type === 'Canvas') {
+        lines.push(`${indent}// [AI_UNTRUSTED_VISUAL] ${node.meta?.canvasHint || 'Complex graphic/chart — implement via Compose Canvas'}`);
+        lines.push(`${indent}Canvas(modifier = ${mod}) {`);
+        lines.push(`${indent}  // Draw from ground-truth.png visual reference`);
+        lines.push(`${indent}}`);
         return;
       }
 

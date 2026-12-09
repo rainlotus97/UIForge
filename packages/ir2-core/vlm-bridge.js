@@ -14,15 +14,65 @@
 
   const KV_REGEX = /^([^:：]{1,12}[：:])\s*(.*)$/;
 
-  function exportPng(rawSvg, flatNodes, viewport, { annotated = true, allNodes = false, filename = 'annotated-for-ocr.png', download = true } = {}) {
+  function computeTightTruthViewBox(rawSvg, flatNodes = [], viewport = { width: 0, height: 0 }, options = {}) {
+    const stripArtboardBg = Boolean(options.stripArtboardBg);
+    const tightCrop = Boolean(options.tightCrop);
+    let processedSvg = String(rawSvg || '');
+
+    if (stripArtboardBg) {
+      processedSvg = processedSvg.replace(/(<svg\b[^>]*\sstyle\s*=\s*["'][^"']*?)background(?:-color)?\s*:[^;"']+;?/gi, '$1');
+      const fullBgRectRe = /<rect\b([^>]*)\/?>/i;
+      const m = processedSvg.match(fullBgRectRe);
+      if (m && flatNodes.length > 1) {
+        const attrs = m[1];
+        const wM = attrs.match(/\bwidth\s*=\s*["']([^"']+)["']/i);
+        const hM = attrs.match(/\bheight\s*=\s*["']([^"']+)["']/i);
+        const fillM = attrs.match(/\bfill\s*=\s*["']([^"']+)["']/i);
+        const rw = wM ? (wM[1].endsWith('%') ? viewport.width : parseFloat(wM[1])) : 0;
+        const rh = hM ? (hM[1].endsWith('%') ? viewport.height : parseFloat(hM[1])) : 0;
+        const fillStr = (fillM ? fillM[1] : '').trim().toLowerCase();
+        const isArtboardWhite = !fillStr || fillStr === '#fff' || fillStr === '#ffffff' || fillStr === 'white' || fillStr === 'rgb(255,255,255)';
+        const isFullViewport = rw >= (viewport.width || 1) * 0.98 && rh >= (viewport.height || 1) * 0.98;
+        const hasInnerContainer = flatNodes.some(n => n.type === 'Box' && n.boundingBox && (n.boundingBox.width < rw * 0.98 || n.boundingBox.height < rh * 0.98));
+        if (isFullViewport && isArtboardWhite && hasInnerContainer) {
+          processedSvg = processedSvg.replace(m[0], '');
+        }
+      }
+    }
+
+    let cropBox = { x: 0, y: 0, width: viewport.width || 1, height: viewport.height || 1 };
+    if (tightCrop && Array.isArray(flatNodes) && flatNodes.length > 0) {
+      const contentNodes = flatNodes.filter(n => {
+        if (!n.boundingBox) return false;
+        if (stripArtboardBg && n.type === 'Box' && n.boundingBox.width >= (viewport.width || 1) * 0.98 && n.boundingBox.height >= (viewport.height || 1) * 0.98) {
+          const c = (n.style?.fills?.[0]?.color?.value || '').toLowerCase();
+          if (c === '#ffffff' || c === '#fff' || c === 'white') return false;
+        }
+        return n.boundingBox.width > 0 && n.boundingBox.height > 0;
+      });
+      if (contentNodes.length > 0) {
+        const minX = Math.max(0, Math.floor(Math.min(...contentNodes.map(n => n.boundingBox.x))) - 2);
+        const minY = Math.max(0, Math.floor(Math.min(...contentNodes.map(n => n.boundingBox.y))) - 2);
+        const maxX = Math.min(viewport.width || 9999, Math.ceil(Math.max(...contentNodes.map(n => n.boundingBox.x + n.boundingBox.width))) + 2);
+        const maxY = Math.min(viewport.height || 9999, Math.ceil(Math.max(...contentNodes.map(n => n.boundingBox.y + n.boundingBox.height))) + 2);
+        if (maxX > minX && maxY > minY) {
+          cropBox = { x: minX, y: minY, width: maxX - minX, height: maxY - minY };
+        }
+      }
+    }
+
+    return { svg: processedSvg, cropBox };
+  }
+
+  function exportPng(rawSvg, flatNodes, viewport, { annotated = true, allNodes = false, filename = 'annotated-for-ocr.png', download = true, stripArtboardBg = !annotated, tightCrop = !annotated } = {}) {
     let labelsSvg = '';
     if (annotated) {
       const targets = allNodes
-        ? flatNodes.filter(n => n.type === 'Text' || n.type === 'Vector' || n.type === 'Image')
+        ? flatNodes.filter(n => n.type === 'Text' || n.type === 'Vector' || n.type === 'Image' || n.type === 'Canvas')
         : flatNodes.filter(n => n.type === 'Text' && n.needsOcr);
       labelsSvg = targets.map(n => {
         const b = n.boundingBox;
-        const color = n.type === 'Text' ? '#ff4d4f' : '#16a34a';
+        const color = n.type === 'Text' ? '#ff4d4f' : (n.type === 'Canvas' ? '#d97706' : '#16a34a');
         const tagW = n.id.length * 6.5 + 6;
         const tagY = Math.max(0, b.y - 12);
         return `
@@ -37,7 +87,12 @@
       .replace(/<foreignObject[\s\S]*?<\/foreignObject>/gi, '')
       .replace(/\sclip-path="url\(#[^"]+\)"/gi, '');
 
-    const finalSvg = annotated ? cleanSvg.replace(/<\/svg>\s*$/i, labelsSvg + '</svg>') : cleanSvg;
+    const { svg: preparedSvg, cropBox } = computeTightTruthViewBox(cleanSvg, flatNodes, viewport, {
+      stripArtboardBg,
+      tightCrop
+    });
+
+    const finalSvg = annotated ? preparedSvg.replace(/<\/svg>\s*$/i, labelsSvg + '</svg>') : preparedSvg;
     const blob = new Blob([finalSvg], { type: 'image/svg+xml;charset=utf-8' });
     const url = URL.createObjectURL(blob);
 
@@ -46,11 +101,12 @@
       img.onload = () => {
         const scale = 2;
         const canvas = document.createElement('canvas');
-        canvas.width = viewport.width * scale;
-        canvas.height = viewport.height * scale;
+        canvas.width = cropBox.width * scale;
+        canvas.height = cropBox.height * scale;
         const ctx = canvas.getContext('2d');
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
         ctx.scale(scale, scale);
-        ctx.drawImage(img, 0, 0);
+        ctx.drawImage(img, -cropBox.x, -cropBox.y);
         URL.revokeObjectURL(url);
 
         const dataUrl = canvas.toDataURL('image/png');
@@ -698,6 +754,7 @@
 
   return {
     exportPng,
+    computeTightTruthViewBox,
     buildCompactManifest,
     buildVlmPrompt,
     applyVlmPatch,

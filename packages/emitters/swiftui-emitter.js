@@ -170,6 +170,9 @@
         const ov = node.text.overflowPolicy;
         lines.push(`${indent}Text(${JSON.stringify(node.text.content)})`);
         lines.push(`${indent}  .font(.system(size: ${ts.fontSize || 14}, weight: ${swiftWeight(ts.fontWeight)}))`);
+        if (ts.lineHeight?.value && ts.lineHeight.value > (ts.fontSize || 14)) {
+          lines.push(`${indent}  .lineSpacing(${round(ts.lineHeight.value - (ts.fontSize || 14), 1)})`);
+        }
         if (ts.fill?.type === 'solid') {
           lines.push(`${indent}  .foregroundColor(${swiftColor(ts.fill.color.value)})`);
         }
@@ -180,6 +183,15 @@
           lines.push(`${indent}  .lineLimit(${ov.maxLines || 1})`);
           lines.push(`${indent}  .truncationMode(.tail)`);
         }
+        emitModifiers(node, indent + '  ');
+        return;
+      }
+
+      if (node.type === 'Canvas') {
+        lines.push(`${indent}// [AI_UNTRUSTED_VISUAL] ${node.meta?.canvasHint || 'Complex graphic/chart — implement via SwiftUI Canvas'}`);
+        lines.push(`${indent}Canvas { context, size in`);
+        lines.push(`${indent}  // Draw from ground-truth.png visual reference`);
+        lines.push(`${indent}}`);
         emitModifiers(node, indent + '  ');
         return;
       }

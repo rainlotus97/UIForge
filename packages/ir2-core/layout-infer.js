@@ -1,7 +1,8 @@
 (function (root, factory) {
   const isNode = typeof module === 'object' && module.exports;
   const utils = isNode ? require('./utils') : root.IR2.Utils;
-  const api = factory(utils);
+  const normalizer = isNode ? require('./layout-normalizer') : root.IR2.LayoutNormalizer;
+  const api = factory(utils, normalizer);
   if (isNode) {
     module.exports = api;
   }
@@ -9,7 +10,7 @@
     root.IR2 = root.IR2 || {};
     root.IR2.LayoutInfer = api;
   }
-})(typeof globalThis !== 'undefined' ? globalThis : window, function (Utils) {
+})(typeof globalThis !== 'undefined' ? globalThis : window, function (Utils, LayoutNormalizer) {
   const { round, boxesMatch, boxesOverlap, boxContains, unionBox, deepClone } = Utils;
 
   let virtualCounter = 1;
@@ -49,10 +50,13 @@
       ...(item.media ? { media: deepClone(item.media) } : {}),
       ...(item._clipBox ? { _clipBox: item._clipBox } : {}),
       ...(item._paintOrder !== undefined ? { _paintOrder: item._paintOrder } : {}),
+      ...(item._isClosedFillShape ? { _isClosedFillShape: true } : {}),
       meta: {
-        renderMode: item.type === 'Vector' ? 'svg_inline' : 'native',
+        renderMode: item.type === 'Vector' ? 'svg_inline' : (item.type === 'Canvas' ? 'rasterize_full' : 'native'),
         ...(item.needsOcr ? { needsOcr: true } : {}),
         ...(item.isDecoration ? { isDecoration: true } : {}),
+        ...(item.trustLevel ? { trustLevel: item.trustLevel } : {}),
+        ...(item.canvasHint ? { canvasHint: item.canvasHint } : {}),
         ...(item._groupId ? { groupId: item._groupId } : {}),
         sourceRef: { rawIds: item._rawIds || [item.id] },
         ...(item.unparsedEffects && item.unparsedEffects.length > 0 ? { unparsedEffects: item.unparsedEffects } : {})
@@ -61,6 +65,7 @@
 
     if (item.type === 'Box') node.children = [];
     if (item.type === 'Text') {
+      node._inkHeight = bb.height;
       if (item.needsOcr && item.text?.fallbackGlyphAssetId) {
         node.layout.width = { mode: 'fixed', value: bb.width };
         node.layout.height = { mode: 'fixed', value: bb.height };
@@ -90,7 +95,27 @@
   }
 
   /** Stage 2: Build containment tree by area and geometric containment */
-  function buildContainmentTree(viewport, flatIRNodes) {
+  function buildContainmentTree(viewport, flatIRNodes, rootBackground = null) {
+    // Topology-based Box promotion: any closed filled shape that geometrically contains >= 1 non-decoration child is a Box container
+    for (const cand of flatIRNodes) {
+      if (cand.type === 'Vector' && cand._isClosedFillShape && cand.style?.fills?.length) {
+        const cb = cand.layout.boundingBox;
+        const hasContainedChild = flatIRNodes.some(other =>
+          other !== cand &&
+          !other.meta?.isDecoration &&
+          boxContains(cb, other.layout.boundingBox, 2) &&
+          (other.layout.boundingBox.width * other.layout.boundingBox.height) < (cb.width * cb.height * 0.96)
+        );
+        if (hasContainedChild) {
+          cand.type = 'Box';
+          cand.children = [];
+          delete cand.media;
+          cand.meta.renderMode = 'native';
+        }
+      }
+      delete cand._isClosedFillShape;
+    }
+
     const root = {
       id: 'root_canvas',
       name: '画板根节点',
@@ -102,6 +127,7 @@
         minHeight: { mode: 'fixed', value: viewport.height },
         responsive: { policy: 'fluid' }
       },
+      ...(rootBackground ? { style: { fills: rootBackground } } : {}),
       meta: { renderMode: 'native', sourceRef: { rawIds: ['root'] } },
       children: []
     };
@@ -188,12 +214,40 @@
       bestParent.children.push(node);
     }
 
+    // Container background absorption: absorb childless same-bounds filled layers into parent Box
+    function absorbMatchingBackgrounds(node) {
+      if (!node || !Array.isArray(node.children) || node.children.length === 0) return;
+      const pBox = node.layout?.boundingBox;
+      if (node.type === 'Box' && pBox && node.children.length >= 2) {
+        const kept = [];
+        for (const ch of node.children) {
+          const isChildless = !ch.children || ch.children.length === 0;
+          const hasFills = Boolean(ch.style?.fills?.length);
+          const sameBounds = ch.layout?.boundingBox && boxesMatch(pBox, ch.layout.boundingBox, 3);
+          if (isChildless && hasFills && sameBounds && (ch.type === 'Box' || ch.type === 'Vector')) {
+            node.style = node.style || {};
+            node.style.fills = [...(node.style.fills || []), ...ch.style.fills];
+            if (!node.style.borderRadius && ch.style.borderRadius) node.style.borderRadius = ch.style.borderRadius;
+            if (!node.style.border && ch.style.border) node.style.border = ch.style.border;
+            continue;
+          }
+          kept.push(ch);
+        }
+        node.children = kept;
+      }
+      node.children.forEach(absorbMatchingBackgrounds);
+    }
+    absorbMatchingBackgrounds(root);
+
     if (
       root.children.length === 1 &&
       root.children[0].type === 'Box' &&
       boxesMatch(root.children[0].layout.boundingBox, viewport, 4)
     ) {
       const mainCard = root.children[0];
+      if (!mainCard.style?.fills?.length && root.style?.fills?.length) {
+        mainCard.style = { ...(mainCard.style || {}), fills: root.style.fills };
+      }
       mainCard.layout.height = { mode: 'hug' };
       mainCard.layout.minHeight = { mode: 'fixed', value: viewport.height };
       mainCard.layout.responsive = { policy: 'fluid' };
@@ -1811,10 +1865,18 @@
   function buildIR2Document(l1Scene, metaOverrides = {}) {
     virtualCounter = 1;
     const flatIRNodes = l1Scene.flatNodes.map(toInitialIRNode);
-    const nested = buildContainmentTree(l1Scene.viewport, flatIRNodes);
+    const nested = buildContainmentTree(l1Scene.viewport, flatIRNodes, l1Scene.rootBackground || null);
     const root = inferLayoutTree(nested, true);
     postProcessIR(root, null);
 
+    let normResult = { baseUnit: 4, diagnostics: [] };
+    if (LayoutNormalizer && metaOverrides.normalizeLayout !== false) {
+      normResult = LayoutNormalizer.normalizeContainerBudgets(root, {
+        snapToGrid: metaOverrides.snapToGrid !== false
+      });
+    }
+
+    const repeaters = LayoutNormalizer ? LayoutNormalizer.foldRepeatedSubtrees(root) : [];
     const tokens = extractDesignTokens(root);
     const { states, transitions } = extractInteractiveStatesAndTransitions(root);
 
@@ -1837,7 +1899,7 @@
       unlockMinHeightIfContainsCollapsible(root);
     }
 
-    return {
+    const irDoc = {
       schemaVersion: '2.2.0',
       meta: {
         sourcePlatform: metaOverrides.sourcePlatform || 'svg',
@@ -1847,7 +1909,10 @@
           height: l1Scene.viewport.height,
           devicePixelRatio: 2
         },
-        baseUnit: 'px'
+        baseUnit: 'px',
+        designBaseUnitPx: normResult.baseUnit,
+        budgetDiagnostics: normResult.diagnostics,
+        repeaters
       },
       tokens,
       assets: l1Scene.assets,
@@ -1855,6 +1920,12 @@
       states,
       transitions
     };
+
+    if (LayoutNormalizer) {
+      irDoc.componentContract = LayoutNormalizer.annotateComponentContracts(irDoc, metaOverrides);
+    }
+
+    return irDoc;
   }
 
   return {
