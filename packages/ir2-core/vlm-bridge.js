@@ -110,23 +110,6 @@
     const blob = new Blob([finalSvg], { type: 'image/svg+xml;charset=utf-8' });
     const url = URL.createObjectURL(blob);
 
-    const mainBox = (flatNodes || []).find(n =>
-      n.type === 'Box' &&
-      !n.isDecoration &&
-      !n.meta?.isDecoration &&
-      n.boundingBox &&
-      n.boundingBox.width >= (viewport?.width || 1) * 0.45 &&
-      n.boundingBox.height >= (viewport?.height || 1) * 0.45
-    );
-    const mainFillColor = (mainBox?.style?.fills?.[0]?.color?.value || '').toLowerCase();
-    const rgbaM = mainFillColor.match(/rgba\([^,]+,[^,]+,[^,]+,\s*([\d.]+)\)/);
-    const isTranslucentCard = Boolean(rgbaM && parseFloat(rgbaM[1]) < 0.85);
-    const hasLightText = (flatNodes || []).some(n => {
-      if (n.type !== 'Text') return false;
-      const tc = (n.text?.style?.fill?.color?.value || '').toLowerCase();
-      return tc === '#fff' || tc === '#ffffff' || tc.startsWith('rgba(255, 255, 255') || tc.startsWith('rgba(255,255,255');
-    });
-
     return new Promise((resolve, reject) => {
       const img = new Image();
       img.onload = () => {
@@ -136,10 +119,6 @@
         canvas.height = cropBox.height * scale;
         const ctx = canvas.getContext('2d');
         ctx.clearRect(0, 0, canvas.width, canvas.height);
-        if (isTranslucentCard && hasLightText) {
-          ctx.fillStyle = '#0B1120';
-          ctx.fillRect(0, 0, canvas.width, canvas.height);
-        }
         ctx.scale(scale, scale);
         ctx.drawImage(img, -cropBox.x, -cropBox.y);
         URL.revokeObjectURL(url);
