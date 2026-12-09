@@ -167,6 +167,14 @@
               if (p.bottom > 0) p.bottom = Math.max(0, round(p.bottom - maxOv, 1));
             }
           }
+          // If both horizontally and vertically centered single-child pill/button, let Flexbox center it cleanly
+          if (flowChildren.length === 1 && L.justifyContent === 'center' && L.alignItems === 'center' && (hasHeightConstraint || isStyledCenterBox)) {
+            if (pBox.width > 0 && L.width?.mode !== 'fill' && L.minWidth?.mode !== 'fixed') {
+              L.minWidth = { mode: 'fixed', value: pBox.width };
+            }
+            p.left = 0;
+            p.right = 0;
+          }
         }
 
         // 2. Symmetry normalization (top==bottom, left==right when within data-driven tolerance)

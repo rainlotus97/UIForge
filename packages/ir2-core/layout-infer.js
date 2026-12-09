@@ -929,8 +929,29 @@
     if (runBands.length < 2) return null;
 
     const bandClusters = runBands.map(b => splitBandIntoHorizontalClusters(b, 24));
+    // Do not absorb trailing single-cluster list rows (e.g. alarm rows below a 2-col section) into a Grid with Spacers
+    let trimmedLen = bandClusters.length;
+    while (trimmedLen > 0 && bandClusters[trimmedLen - 1].length < 2) {
+      trimmedLen--;
+    }
+    if (trimmedLen < runBands.length) {
+      if (trimmedLen < 2) return null;
+      const subGrid = tryBuildGridBlock(runBands.slice(0, trimmedLen), parentBox);
+      if (subGrid) subGrid._consumedBandCount = trimmedLen;
+      return subGrid;
+    }
+
     const multiColRows = bandClusters.filter(cs => cs.length >= 2).length;
     if (multiColRows < 2) return tryBuildMacroColumnGrid(runBands, parentBox);
+
+    // If every row is a key-value form pair (Text label + Box/Row value field), keep them as
+    // independent row-by-row Rows stacked in the parent Column instead of fusing into one Grid.
+    const allKeyValuePairs = bandClusters.every(cs =>
+      cs.length === 2 &&
+      cs[0].nodes.length === 1 && cs[0].nodes[0].type === 'Text' &&
+      cs[1].nodes.length === 1 && (cs[1].nodes[0].type === 'Box' || cs[1].nodes[0].type === 'Row')
+    );
+    if (allKeyValuePairs) return null;
 
     const allClusters = bandClusters.flatMap((cs, rowIdx) =>
       cs.map(c => ({ ...c, rowIdx }))
@@ -1475,8 +1496,10 @@
           const runSlice = yBands.slice(i, j);
           const gridNode = tryBuildGridBlock(runSlice, pBox);
           if (gridNode) {
+            const consumedBandCount = gridNode._consumedBandCount || (j - i);
+            delete gridNode._consumedBandCount;
             finalItems.push(gridNode);
-            i = j;
+            i = i + consumedBandCount;
             continue;
           }
         }
