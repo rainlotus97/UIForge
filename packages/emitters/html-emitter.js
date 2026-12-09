@@ -201,9 +201,10 @@
       classes.push('ir2-hidden');
     }
 
-    // Visual styles
+    // Visual styles (Vector/Text render their own fills/strokes internally; never paint CSS box fills/borders behind them)
+    const isSurfaceNode = node.type !== 'Vector' && node.type !== 'Text';
     if (st) {
-      if (Array.isArray(st.fills) && st.fills.length > 0) {
+      if (isSurfaceNode && Array.isArray(st.fills) && st.fills.length > 0) {
         if (st.fills.length === 1 && st.fills[0].type === 'solid') {
           styles.backgroundColor = paintToCssBackground(st.fills[0], assets, false, node.layout?.boundingBox);
         } else if (st.fills.length === 1) {
@@ -215,7 +216,7 @@
         }
       }
 
-      if (st.border) {
+      if (isSurfaceNode && st.border) {
         if (st.border.all) {
           const b = st.border.all;
           if (b.paint?.type === 'solid') {
@@ -238,7 +239,7 @@
         }
       }
 
-      if (st.borderRadius) {
+      if (isSurfaceNode && st.borderRadius) {
         const r = st.borderRadius;
         if (r.topLeft >= 9999) {
           styles.borderRadius = '9999px';
@@ -247,7 +248,7 @@
         }
       }
 
-      if (Array.isArray(st.shadows) && st.shadows.length > 0) {
+      if (isSurfaceNode && Array.isArray(st.shadows) && st.shadows.length > 0) {
         styles.boxShadow = st.shadows
           .map(s => `${s.type === 'inner' ? 'inset ' : ''}${s.x}px ${s.y}px ${s.blur}px ${s.spread || 0}px ${s.color.value}`)
           .join(', ');
@@ -256,7 +257,7 @@
       if (Array.isArray(st.filters) && st.filters.length > 0) {
         styles.filter = filtersToCss(st.filters);
       }
-      if (Array.isArray(st.backdropFilters) && st.backdropFilters.length > 0) {
+      if (isSurfaceNode && Array.isArray(st.backdropFilters) && st.backdropFilters.length > 0) {
         const cssVal = filtersToCss(st.backdropFilters);
         styles.backdropFilter = cssVal;
         styles.webkitBackdropFilter = cssVal;

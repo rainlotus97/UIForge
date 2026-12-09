@@ -442,4 +442,30 @@ test('LayoutInfer guards isStyledTwoEndRow on left-aligned banners and HtmlEmitt
   const HtmlEmitter = require('../packages/emitters/html-emitter');
   const html = HtmlEmitter.emitHtmlDocument(doc, { scaleMode: 'fixed' });
   assert.ok(html.includes('linear-gradient(117deg, #6C6F7F -2%, #0E1019 130%)'), 'Expected projected gradient border stops');
+
+  // Vector nodes with style.fills/border must NOT paint CSS background-color/border behind their SVG
+  const vecDoc = LayoutInfer.buildIR2Document({
+    viewport: { width: 120, height: 48 },
+    assets: {
+      svg_x: { id: 'svg_x', kind: 'svg', content: '<svg viewBox="0 0 16 16"><path d="M2 2L14 14M14 2L2 14" stroke="#FFF"/></svg>', intrinsicSize: { width: 16, height: 16 } }
+    },
+    flatNodes: [
+      {
+        id: 'close_btn',
+        type: 'Vector',
+        boundingBox: { x: 80, y: 16, width: 16, height: 16 },
+        _paintOrder: 1,
+        media: { assetId: 'svg_x' },
+        style: {
+          fills: [{ type: 'solid', color: { value: '#FFFFFF' } }],
+          border: { all: { width: 1, style: 'solid', paint: { type: 'solid', color: { value: '#FFFFFF' } } } }
+        }
+      }
+    ]
+  });
+  const vecHtml = HtmlEmitter.emitHtmlDocument(vecDoc, { scaleMode: 'fixed' });
+  const closeMatch = vecHtml.match(/data-ir-id="close_btn"[^>]*style="([^"]*)"/);
+  assert.ok(closeMatch, 'Expected close_btn in HTML');
+  assert.ok(!closeMatch[1].includes('background-color'), `Vector must not emit background-color, got: ${closeMatch[1]}`);
+  assert.ok(!closeMatch[1].includes('border:'), `Vector must not emit border, got: ${closeMatch[1]}`);
 });
