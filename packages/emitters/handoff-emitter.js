@@ -247,12 +247,21 @@
           fontSize: node.text.style?.fontSize,
           lineHeight: node.text.style?.lineHeight?.value,
           fontWeight: node.text.style?.fontWeight,
-          color: node.text.style?.fill?.color?.value
+          color: node.text.style?.fill?.color?.value,
+          provenance: node.meta?.provenance || (node.meta?.needsOcr ? 'needs_ocr' : 'svg_native'),
+          ...(node.text.ocrConfidence !== undefined ? { confidence: node.text.ocrConfidence } : {})
         };
+      }
+      if (node.type === 'Vector') {
+        const vid = node.assetId || node.media?.assetId;
+        if (vid) out.assetPath = `assets/${vid}.svg`;
+        out.size = { width: L.boundingBox?.width, height: L.boundingBox?.height };
       }
       if (node.type === 'Canvas') {
         out.canvasHint = node.meta?.canvasHint;
         if (node.chartMeta) out.chartMeta = node.chartMeta;
+        const cid = node.assetId || node.media?.assetId;
+        if (cid) out.assetPath = `assets/${cid}.svg`;
         out.size = { width: L.boundingBox?.width, height: L.boundingBox?.height };
       }
       if (node.meta?.repeater) out.repeater = node.meta.repeater;
@@ -273,5 +282,48 @@
     };
   }
 
-  return { emitAgentHandoff, emitCompactBlueprint };
+  /**
+   * Generate a standardized SKILL.md instruction file for AI coding agents
+   * consuming the handoff ZIP package (ground-truth.png + blueprint-ir2-lite.json + assets/*.svg).
+   */
+  function emitAgentSkillMd(irDoc, options = {}) {
+    const vp = irDoc?.meta?.viewport || { width: 0, height: 0 };
+    const contract = irDoc?.componentContract || {};
+    const propsCount = Array.isArray(contract.props) ? contract.props.length : 0;
+    const cbCount = Array.isArray(contract.callbacks) ? contract.callbacks.length : 0;
+    const targetPlatform = options.targetPlatform || 'HTML/CSS / ArkUI / SwiftUI / Compose';
+
+    return [
+      '---',
+      'name: ir2-component-implementation',
+      'description: Build a pure, decoupled, responsive UI component from this IR2 handoff bundle (ground-truth.png + blueprint-ir2-lite.json + assets/*.svg).',
+      '---',
+      '',
+      '# IR2 纯组件化交付执行协议 (AI Skill)',
+      '',
+      '## 1. 交付包文件索引（按此顺序读取，最省 Token）',
+      '1. **`ground-truth.png`（唯一视觉真理）**：已去除画板白底、外阴影与溢出光晕的透明紧裁剪原图，所有视觉细节以此图为准。',
+      '2. **`blueprint-ir2-lite.json`（确定性结构蓝图）**：已通过几何与 Schema 校验的布局树（含 `Column`/`Row`/`Grid`、`padding`/`gap`、设计 `tokens`、`fontSize`/`lineHeight`、`Repeater` 模板、`componentContract`、`chartMeta` 与 `assetPath`）。**优先读取此文件，无需加载庞大的 `design-ir2.json`。**',
+      '3. **`assets/*.svg`（独立矢量图标资产）**：所有小图标与自定义矢量图均已导出为独立 `.svg` 文件，代码中按 `assetPath` 直接引用，禁止手写或猜测 `<path>` 路径。',
+      '4. **`annotated-for-ocr.png`（仅作辅助核对）**：当 `blueprint-ir2-lite.json` 中存在 `provenance: "needs_ocr"` 或低置信度文本时，对照红框 ID 核对真实文案。',
+      '',
+      '## 2. 纯组件化与解耦硬性规范',
+      `- **禁止绑定具体业务页面**：将当前设计实现为独立可复用组件（当前契约已提取 ${propsCount} 个入参 Props、${cbCount} 个交互回调 Callbacks）。`,
+      '- **数据驱动 + 回调上抛**：所有动态文本、数值、状态、列表项（尤其是标有 `repeater` 的同构行/网格）必须通过 `props` 循环渲染；所有点击/切换/筛选交互通过 `onXxx` 回调传出，并提供一份默认 Mock Props 以便独立预览与单测。',
+      '- **空值与超长文本兜底**：对关键数值设置缺省展示（如 `--`）与合理的弹性空间（单行数值不截断、长标题支持安全换行或省略）。',
+      '',
+      '## 3. 跨端布局与图表规范（目标端：' + targetPlatform + '）',
+      `- **基准尺寸与等比/流体自适应**：设计基准画布为 \`${vp.width}x${vp.height}\`。外层宽高变化时，优先使用 Flex/Grid 弹性布局与 \`Repeater\`；卡片/仪表盘容器支持等比缩放（\`componentScale\`）防止内部撑破。`,
+      '- **布局优先级（严禁滥用绝对定位）**：一律优先使用 `Row` / `Column` / `Grid` + 居中对齐（`alignItems: center`）+ `padding`/`gap`；Web/Flutter/Compose 禁止用 `position: absolute` 堆砌普通行；鸿蒙 ArkUI 允许仅在真实叠层处使用原生 `Stack`。',
+      '- **Canvas / 图表区域**：任何 `type: "Canvas"`（含 `chartMeta`）的节点均代表动态数据图表，必须对照 `ground-truth.png` 与 `chartMeta`（`chartKind`、`seriesColors`、`axisLabels`）使用原生 Canvas / ECharts / 图表组件实现可交互图表，禁止照搬静态矩形或路径。',
+      '',
+      '## 4. 四步执行与自检清单',
+      '1. 读取 `ground-truth.png` + `blueprint-ir2-lite.json`（确认布局结构、`tokens` 与 `componentContract`）。',
+      '2. 声明组件 `Props` 与 `Callbacks` 类型接口（含默认 Mock 数据）。',
+      '3. 使用 `Flex`/`Grid` 实现骨架，直接引用 `assets/*.svg` 图标，用循环实现 `Repeater`，用图表组件实现 `Canvas`。',
+      '4. 对照 `ground-truth.png` 验收：字号/行高/字重一致、上下左右对称留白一致、圆角/背景/边框无遗漏、缩放不变形。'
+    ].join('\n');
+  }
+
+  return { emitAgentHandoff, emitCompactBlueprint, emitAgentSkillMd };
 });

@@ -70,8 +70,19 @@
       if (!VALID_NODE_TYPES.has(node.type)) errors.push(`${path} (${node.id}): 非法节点类型 "${node.type}"。`);
 
       const bb = node.layout?.boundingBox;
-      if (!bb || !Number.isFinite(bb.x) || !Number.isFinite(bb.y) || bb.width < 0 || bb.height < 0) {
+      if (!bb || !Number.isFinite(bb.x) || !Number.isFinite(bb.y) || !Number.isFinite(bb.width) || !Number.isFinite(bb.height) || bb.width < 0 || bb.height < 0) {
         errors.push(`${path} (${node.id}): 缺少合法的 layout.boundingBox。`);
+      }
+      if (node.layout?.gap !== undefined && (!Number.isFinite(node.layout.gap) || node.layout.gap < 0)) {
+        errors.push(`${path} (${node.id}): layout.gap 必须为非负有限数字。`);
+      }
+      if (node.layout?.padding) {
+        const pad = node.layout.padding;
+        for (const side of ['top', 'right', 'bottom', 'left']) {
+          if (pad[side] !== undefined && (!Number.isFinite(pad[side]) || pad[side] < 0)) {
+            errors.push(`${path} (${node.id}): layout.padding.${side} 必须为非负有限数字。`);
+          }
+        }
       }
 
       if (node.layout?.responsive && !VALID_RESPONSIVE_POLICIES.has(node.layout.responsive.policy)) {

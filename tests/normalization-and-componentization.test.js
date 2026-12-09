@@ -369,6 +369,22 @@ test('LayoutNormalizer keeps segmented tab pill inside outer capsule and Handoff
   const bp = HandoffEmitter.emitCompactBlueprint(chartDoc);
   const cv = bp.tree.children[0];
   assert.equal(cv.type, 'Canvas');
+  assert.equal(cv.assetPath, 'assets/chart_asset.svg');
   assert.equal(cv.chartMeta?.chartKind, 'bar_or_stacked_bar');
   assert.deepEqual(cv.chartMeta?.seriesColors, ['#EF4444', '#F97316']);
+
+  const skillMd = HandoffEmitter.emitAgentSkillMd(chartDoc);
+  assert.ok(skillMd.includes('name: ir2-component-implementation'));
+  assert.ok(skillMd.includes('ground-truth.png'));
+  assert.ok(skillMd.includes('blueprint-ir2-lite.json'));
+  assert.ok(skillMd.includes('assets/*.svg'));
+
+  const Validator = require('../packages/ir2-core/validator');
+  const badDoc = JSON.parse(JSON.stringify(chartDoc));
+  badDoc.root.layout.boundingBox.width = Number.NaN;
+  badDoc.root.layout.gap = -4;
+  const valRes = Validator.validateIR2(badDoc);
+  assert.equal(valRes.valid, false);
+  assert.ok(valRes.errors.some(e => e.includes('boundingBox')));
+  assert.ok(valRes.errors.some(e => e.includes('layout.gap')));
 });

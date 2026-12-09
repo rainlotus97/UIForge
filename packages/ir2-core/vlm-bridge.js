@@ -207,17 +207,28 @@
         const entry = textMap[node.id];
         if (node.type === 'Text') {
           const newText = typeof entry === 'string' ? entry : entry?.content;
-          if (typeof newText === 'string') {
+          if (typeof newText === 'string' && newText.trim().length > 0) {
             node.text.content = newText;
-            node.text.ocrConfidence = 0.99;
+            const rawConf = typeof entry === 'object' && Number.isFinite(entry.confidence) ? entry.confidence : 0.92;
+            node.text.ocrConfidence = Math.max(0, Math.min(1, rawConf));
+            node.meta = {
+              ...(node.meta || {}),
+              provenance: typeof entry === 'object' && entry.source ? entry.source : 'ocr_or_vlm_patch'
+            };
 
             if (/^[\d:.,°%\s+-]+$/.test(newText.trim())) {
               node.text.style.fontVariantNumeric = 'tabular-nums';
             }
             if (typeof entry === 'object') {
-              if (entry.fontWeight) node.text.style.fontWeight = entry.fontWeight;
-              if (entry.fontSize) node.text.style.fontSize = entry.fontSize;
-              if (entry.lineHeight) node.text.style.lineHeight = entry.lineHeight;
+              if (Number.isFinite(entry.fontWeight) && entry.fontWeight >= 100 && entry.fontWeight <= 900) {
+                node.text.style.fontWeight = Math.round(entry.fontWeight / 100) * 100;
+              }
+              if (Number.isFinite(entry.fontSize) && entry.fontSize >= 8 && entry.fontSize <= 140) {
+                node.text.style.fontSize = entry.fontSize;
+              }
+              if (entry.lineHeight && Number.isFinite(entry.lineHeight.value) && entry.lineHeight.value > 0) {
+                node.text.style.lineHeight = entry.lineHeight;
+              }
               if (entry.overflowPolicy) {
                 node.text.overflowPolicy = entry.overflowPolicy;
                 if (entry.overflowPolicy.mode === 'ellipsis') {

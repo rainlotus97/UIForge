@@ -17,7 +17,7 @@
   const { emitArkUI } = ns.ArkUiEmitter;
   const { emitSwiftUI } = ns.SwiftUiEmitter;
   const { emitCompose } = ns.ComposeEmitter;
-  const { emitAgentHandoff, emitCompactBlueprint } = ns.HandoffEmitter;
+  const { emitAgentHandoff, emitCompactBlueprint, emitAgentSkillMd } = ns.HandoffEmitter;
   const { buildZip, base64DataUrlToBytes } = ns.ZipBuilder;
   const { measureDomSnapshot, verifyFidelity } = ns.DiffEngine;
 
@@ -385,12 +385,22 @@
     reader.readAsText(file);
   };
 
-  document.getElementById('btnParse').onclick = runPipeline;
-  document.getElementById('btnClear').onclick = () => {
+  function resetDocument() {
+    state.rawSvg = '';
+    state.l1Scene = null;
+    state.hydratedIrDoc = null;
+    state.irDoc = null;
+    state.parseToken = (state.parseToken || 0) + 1;
     els.svgInput.value = '';
     els.jsonOutput.value = '';
-    setStatus('已清空输入。');
-  };
+    if (els.origPreview) els.origPreview.innerHTML = '';
+    if (els.irPreview) els.irPreview.innerHTML = '';
+    if (els.verifyReport) els.verifyReport.innerHTML = '';
+    setStatus('已清空输入与当前 IR2 文档状态。');
+  }
+
+  document.getElementById('btnParse').onclick = runPipeline;
+  document.getElementById('btnClear').onclick = resetDocument;
 
   document.getElementById('btnCopyIr').onclick = () => {
     if (!state.irDoc) return;
@@ -418,6 +428,7 @@
     setStatus('正在打包 Agent 交付包 (PNG + 标注图 + 多端代码 + IR2 树)...');
     const emitOpts = currentEmitOptions(state.irDoc);
     const md = emitAgentHandoff(state.irDoc, emitOpts);
+    const skillMd = emitAgentSkillMd(state.irDoc, emitOpts);
     const blueprintJson = JSON.stringify(emitCompactBlueprint(state.irDoc), null, 2);
     const htmlCode = emitHtmlDocument(state.irDoc, emitOpts);
     const arkCode = emitArkUI(state.irDoc, emitOpts);
@@ -439,12 +450,22 @@
       })
     ]);
 
+    const svgAssetEntries = [];
+    const assetsMap = state.irDoc.assets || {};
+    for (const [assetId, asset] of Object.entries(assetsMap)) {
+      if (asset && asset.kind === 'svg' && typeof asset.content === 'string') {
+        svgAssetEntries.push({ name: `assets/${assetId}.svg`, data: asset.content });
+      }
+    }
+
     const zipBytes = buildZip([
+      { name: 'SKILL.md', data: skillMd },
       { name: 'ground-truth.png', data: base64DataUrlToBytes(cleanDataUrl) },
       { name: 'annotated-for-ocr.png', data: base64DataUrlToBytes(annotatedDataUrl) },
       { name: 'AGENT_HANDOFF.md', data: md },
       { name: 'blueprint-ir2-lite.json', data: blueprintJson },
       { name: 'design-ir2.json', data: irJson },
+      ...svgAssetEntries,
       { name: 'code/index.html', data: htmlCode },
       { name: 'code/Component.ets', data: arkCode },
       { name: 'code/Component.swift', data: swiftCode },
