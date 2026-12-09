@@ -252,6 +252,7 @@
       }
       if (node.type === 'Canvas') {
         out.canvasHint = node.meta?.canvasHint;
+        if (node.chartMeta) out.chartMeta = node.chartMeta;
         out.size = { width: L.boundingBox?.width, height: L.boundingBox?.height };
       }
       if (node.meta?.repeater) out.repeater = node.meta.repeater;

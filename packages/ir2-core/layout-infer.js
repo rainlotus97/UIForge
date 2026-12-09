@@ -48,6 +48,8 @@
       ...(item.style ? { style: deepClone(item.style) } : {}),
       ...(item.text ? { text: deepClone(item.text) } : {}),
       ...(item.media ? { media: deepClone(item.media) } : {}),
+      ...(item.assetId ? { assetId: item.assetId } : {}),
+      ...(item.chartMeta ? { chartMeta: deepClone(item.chartMeta) } : {}),
       ...(item._clipBox ? { _clipBox: item._clipBox } : {}),
       ...(item._paintOrder !== undefined ? { _paintOrder: item._paintOrder } : {}),
       ...(item._isClosedFillShape ? { _isClosedFillShape: true } : {}),
@@ -1094,16 +1096,21 @@
       const pX = pBox.x || 0;
       const pY = pBox.y || 0;
       const isChildless = !cand.children || cand.children.length === 0;
-      const isVerticalScrollbar = isChildless &&
+      const isVerticalScrollbar = isChildless && !protrudesOutside &&
         cb.width <= 14 &&
+        cb.height >= 60 &&
         cb.height >= pBox.height * 0.22 &&
         (pX + pBox.width) - (cb.x + cb.width) <= 20;
-      const isHorizontalScrollbar = isChildless &&
+      const isHorizontalScrollbar = isChildless && !protrudesOutside &&
         cb.height <= 14 &&
+        cb.width >= 60 &&
         cb.width >= pBox.width * 0.22 &&
         (pY + pBox.height) - (cb.y + cb.height) <= 20;
 
-      if (isVerticalScrollbar || isHorizontalScrollbar || (isSmall && (overlapsOther || (isNamedBadge && nearRightOrTopCorner && yConflictsWithDifferentTop))) || ((isSmall || isEdgeCap) && protrudesOutside)) {
+      if (isVerticalScrollbar || isHorizontalScrollbar) {
+        cand._absorbedScrollbarAxis = isVerticalScrollbar ? 'vertical' : 'horizontal';
+        overlays.push(cand);
+      } else if ((isSmall && (overlapsOther || (isNamedBadge && nearRightOrTopCorner && yConflictsWithDifferentTop))) || ((isSmall || isEdgeCap) && protrudesOutside)) {
         overlays.push(cand);
       } else {
         flow.push(cand);
@@ -1459,7 +1466,13 @@
     }
 
     // Separate floating overlays before projection
-    const { flow, overlays } = separateFloatingOverlays(pBox, node.children);
+    const { flow, overlays: rawOverlays } = separateFloatingOverlays(pBox, node.children);
+    const scrollbarOverlays = rawOverlays.filter(o => o._absorbedScrollbarAxis);
+    const overlays = rawOverlays.filter(o => !o._absorbedScrollbarAxis);
+    if (scrollbarOverlays.length > 0) {
+      node.layout.scrollDirection = scrollbarOverlays[0]._absorbedScrollbarAxis;
+      node.meta = { ...(node.meta || {}), hasScrollbarIndicator: true };
+    }
     const workChildren = flow;
 
     if (workChildren.length === 1) {

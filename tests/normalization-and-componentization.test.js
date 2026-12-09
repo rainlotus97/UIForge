@@ -285,7 +285,8 @@ test('LayoutInfer separates vertical scrollbar as overlay and infers row-by-row 
   const isRowByRow = rows.length === 4 || (grid && grid.layout?.grid?.templateColumns?.length === 2 && grid.children?.length === 8);
   assert.ok(isRowByRow, `Expected 4 row-by-row Rows or 2-col 4-row Grid, got ${(doc.root.children || []).map(c => c.type).join(',')}`);
   const scrollbarNode = (doc.root.children || []).find(c => c.id === 'scrollbar');
-  assert.equal(scrollbarNode?.layout?.position, 'absolute');
+  assert.equal(scrollbarNode, undefined);
+  assert.equal(doc.root.layout.scrollDirection, 'vertical');
   if (grid) {
     assert.equal(grid.layout.alignItems, 'center');
     const firstValBox = grid.children.find(c => c.id === 'val_box_0');
@@ -329,4 +330,45 @@ test('L1Extractor rejects small triangle arrow from Box, VlmBridge avoids false 
   const card = (doc.root.children || []).find(c => c.id === 'card') || doc.root;
   const hdr = (card.children || []).find(c => c.id === 'glow_hdr');
   assert.equal(hdr?.layout?.justifyContent, 'start');
+});
+
+test('LayoutNormalizer keeps segmented tab pill inside outer capsule and HandoffEmitter emits Canvas chartMeta', () => {
+  // Segmented Tab Capsule: outer 40px, inner active pill 34px
+  const tabDoc = LayoutInfer.buildIR2Document({
+    viewport: { width: 400, height: 80 },
+    assets: {},
+    flatNodes: [
+      { id: 'tab_outer', type: 'Box', boundingBox: { x: 20, y: 20, width: 360, height: 40 }, style: { fills: [{ type: 'solid', color: { value: '#1F2937' } }], border: { all: { width: 1, style: 'solid', paint: { type: 'solid', color: { value: '#374151' } } } }, borderRadius: 20 } },
+      { id: 'tab_active', type: 'Box', boundingBox: { x: 23, y: 23, width: 175, height: 34 }, style: { fills: [{ type: 'solid', color: { value: '#4B5563' } }], borderRadius: 17 } },
+      { id: 'tab_t1', type: 'Text', boundingBox: { x: 74, y: 31, width: 72, height: 18 }, text: { content: '船舶信息', style: { fontSize: 16, fontWeight: 400, lineHeight: { value: 21, unit: 'px' }, fill: { type: 'solid', color: { value: '#FFFFFF' } } } } },
+      { id: 'tab_t2', type: 'Text', boundingBox: { x: 250, y: 31, width: 90, height: 18 }, text: { content: '气象预告图', style: { fontSize: 16, fontWeight: 400, lineHeight: { value: 21, unit: 'px' }, fill: { type: 'solid', color: { value: '#D1D5DB' } } } } }
+    ]
+  });
+  const outer = tabDoc.root.children[0];
+  assert.equal(outer.layout.height?.mode, 'fixed');
+  assert.equal(outer.layout.height?.value, 40);
+  const pill = outer.children.find(c => c.id === 'tab_active');
+  assert.ok(pill?.layout?.height?.mode === 'fill' || pill?.layout?.height?.value === 34);
+  assert.equal(pill?.layout?.minHeight, undefined);
+
+  // Canvas chartMeta in compact blueprint
+  const chartDoc = LayoutInfer.buildIR2Document({
+    viewport: { width: 460, height: 300 },
+    assets: { chart_asset: { id: 'chart_asset', kind: 'svg', content: '<svg></svg>' } },
+    flatNodes: [
+      {
+        id: 'chart_1',
+        type: 'Canvas',
+        boundingBox: { x: 20, y: 60, width: 420, height: 220 },
+        assetId: 'chart_asset',
+        chartMeta: { chartKind: 'bar_or_stacked_bar', axisTicks: 6, dataBarsCount: 24, seriesColors: ['#EF4444', '#F97316'] },
+        canvasHint: '数据图表区域（bar_or_stacked_bar）'
+      }
+    ]
+  });
+  const bp = HandoffEmitter.emitCompactBlueprint(chartDoc);
+  const cv = bp.tree.children[0];
+  assert.equal(cv.type, 'Canvas');
+  assert.equal(cv.chartMeta?.chartKind, 'bar_or_stacked_bar');
+  assert.deepEqual(cv.chartMeta?.seriesColors, ['#EF4444', '#F97316']);
 });

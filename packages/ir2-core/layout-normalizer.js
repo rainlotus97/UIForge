@@ -155,15 +155,30 @@
         } else if (node.type === 'Row' && (L.alignItems === 'center' || !L.alignItems)) {
           // Priority 1: Flex vertical centering (alignItems: 'center') handles vertical positioning
           // without adding top/bottom padding that would double-count with Text lineHeight and blow up rowHeight.
+          const innerPillChildren = flowChildren.filter(c =>
+            (c.type === 'Box' || c.type === 'Row') &&
+            (c.style?.fills?.length || c.style?.border) &&
+            (c.layout?.boundingBox?.height || 0) <= pBox.height - 2 &&
+            (c.layout?.boundingBox?.height || 0) >= pBox.height * 0.65
+          );
+          const isSegmentedCapsule = pBox.height > 0 && pBox.height <= 56 && flowChildren.length >= 2 && innerPillChildren.length >= 1;
+          if (isSegmentedCapsule) {
+            L.height = { mode: 'fixed', value: pBox.height };
+            delete L.minHeight;
+            for (const pill of innerPillChildren) {
+              pill.layout.height = { mode: 'fixed', value: pill.layout.boundingBox.height };
+              delete pill.layout.minHeight;
+            }
+          }
           const hasHeightConstraint = L.minHeight?.mode === 'fixed' || L.height?.mode === 'fixed';
           const isStyledCenterBox = pBox.height > 0 && L.height?.mode !== 'fill' && Boolean(node.style?.fills?.length || node.style?.border) && flowChildren.every(c => (c.layout?.boundingBox?.height || 0) <= pBox.height);
-          if (pBox.height > 0 && (hasHeightConstraint || isStyledCenterBox)) {
+          if (!isSegmentedCapsule && pBox.height > 0 && (hasHeightConstraint || isStyledCenterBox)) {
             if (!hasHeightConstraint) {
               L.minHeight = { mode: 'fixed', value: pBox.height };
             }
             p.top = 0;
             p.bottom = 0;
-          } else {
+          } else if (!isSegmentedCapsule) {
             let maxOv = 0;
             for (const ch of flowChildren) {
               maxOv = Math.max(maxOv, getNodeVerticalOverhang(ch));

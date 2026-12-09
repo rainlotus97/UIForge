@@ -833,18 +833,18 @@
     }
     if (maxHorizOverlapRatio > 0.35) return false;
 
-    // Split multi-scale text groups (e.g. large "4.2" + small "nm") so each scale keeps its own fontSize
+    // Split multi-scale text groups (e.g. large "4.2" + small "nm" or "12.8" + "kn") so each scale keeps its own fontSize/weight
     const significantH = sorted.filter(b => b.height >= 7).map(b => b.height);
     if (significantH.length >= 2) {
       const maxH = Math.max(...significantH);
       const minH = Math.min(...significantH);
-      if (maxH / minH >= 1.75) {
+      if (maxH / minH >= 1.35) {
         for (let k = 1; k < sorted.length; k++) {
           const gap = sorted[k].x - (sorted[k - 1].x + sorted[k - 1].width);
-          if (gap >= maxH * 0.2) {
+          if (gap >= maxH * 0.16) {
             const leftMax = Math.max(...sorted.slice(0, k).map(b => b.height));
             const rightMax = Math.max(...sorted.slice(k).map(b => b.height));
-            if (leftMax / Math.max(1, rightMax) >= 1.7 || rightMax / Math.max(1, leftMax) >= 1.7) {
+            if (leftMax / Math.max(1, rightMax) >= 1.35 || rightMax / Math.max(1, leftMax) >= 1.35) {
               return false;
             }
           }
@@ -882,6 +882,82 @@
     const primitives = descendants.filter(d => !IGNORE_TAGS.has(d.tagName.toLowerCase()) && d.tagName.toLowerCase() !== 'g');
     const nonRectCount = primitives.filter(d => d.tagName.toLowerCase() !== 'rect').length;
     return primitives.length >= 1 && nonRectCount >= 1;
+  }
+
+  /** Detect data-visualization / chart <g> via axis ticks, gridlines, bars, or wavy curve paths */
+  function detectChartGroup(el, box, layerName, getBoxFn, rootSvg, viewport) {
+    if (!el || box.width < 160 || box.height < 90) return null;
+    if (viewport && box.width >= viewport.width * 0.92 && box.height >= viewport.height * 0.85) return null;
+
+    const descendants = Array.from(el.querySelectorAll('*'));
+    if (descendants.length < 8) return null;
+    if (descendants.some(d => d.tagName.toLowerCase() === 'foreignobject')) return null;
+
+    let gridLines = 0;
+    let wavyCurves = 0;
+    const dataBars = [];
+    const bottomAxisCandidates = [];
+    const leftAxisCandidates = [];
+    const seriesColors = new Set();
+    const axisLabels = [];
+
+    for (const d of descendants) {
+      const dt = d.tagName.toLowerCase();
+      if (IGNORE_TAGS.has(dt) || dt === 'g') continue;
+      const pb = getBoxFn ? getBoxFn(d) : { x: 0, y: 0, width: 0, height: 0 };
+      if (pb.width <= 0 && pb.height <= 0) continue;
+
+      if (dt === 'text') {
+        const txt = (d.textContent || '').trim();
+        if (txt && axisLabels.length < 16) axisLabels.push(txt);
+      }
+
+      const isThinLine = (pb.width <= 2.5 && pb.height >= box.height * 0.4) || (pb.height <= 2.5 && pb.width >= box.width * 0.4);
+      if (isThinLine) {
+        gridLines++;
+        continue;
+      }
+
+      if (dt === 'rect' || (dt === 'path' && isRectLikePath(d.getAttribute('d') || '', pb))) {
+        const isDataBar = pb.width >= 4 && pb.height >= 4 && (pb.height <= 28 || pb.width <= 28) && pb.width < box.width * 0.85 && pb.height < box.height * 0.85;
+        if (isDataBar) {
+          dataBars.push(pb);
+          const cs = getComputedStyleSafe(d, rootSvg);
+          const fill = normalizeColor(d.getAttribute('fill') || cs.fill);
+          if (fill && fill !== 'none' && seriesColors.size < 8) seriesColors.add(fill);
+        }
+      } else if (dt === 'path') {
+        const pd = d.getAttribute('d') || '';
+        if (pb.width >= box.width * 0.4 && pb.height >= 16 && !isRectLikePath(pd, pb) && !isOutlinedTextPath(pd, pb)) {
+          wavyCurves++;
+          const cs = getComputedStyleSafe(d, rootSvg);
+          const stroke = normalizeColor(d.getAttribute('stroke') || cs.stroke || d.getAttribute('fill') || cs.fill);
+          if (stroke && stroke !== 'none' && seriesColors.size < 8) seriesColors.add(stroke);
+        }
+      }
+
+      if (pb.height <= 22 && pb.width <= 56) {
+        if (pb.y >= box.y + box.height * 0.78) bottomAxisCandidates.push(pb);
+        else if (pb.x <= box.x + box.width * 0.22) leftAxisCandidates.push(pb);
+      }
+    }
+
+    const axisTicks = Math.max(bottomAxisCandidates.length, leftAxisCandidates.length);
+    const explicitChartName = /chart|echarts|graph|trend|sparkline|histogram|bar_chart|line_chart/i.test(layerName || '');
+    const isChart = (explicitChartName && (gridLines >= 2 || dataBars.length >= 4 || wavyCurves >= 1)) ||
+      ((gridLines >= 3 || dataBars.length >= 8 || wavyCurves >= 1) && axisTicks >= 4);
+    if (!isChart) return null;
+
+    const chartKind = wavyCurves >= 1 ? 'line_area' : (dataBars.length >= 8 ? 'bar_or_stacked_bar' : 'custom_chart');
+    return {
+      chartKind,
+      gridLines,
+      dataBarsCount: dataBars.length,
+      wavyCurves,
+      axisTicks,
+      axisLabels,
+      seriesColors: Array.from(seriesColors)
+    };
   }
 
   /** Stage 1: Extract lossless L1 Scene Graph */
@@ -1177,6 +1253,40 @@
           return;
         }
 
+        const chartInfo = tag === 'g' ? detectChartGroup(el, box, layerName, getBox, rootSvg, viewport) : null;
+        if (chartInfo) {
+          const id = `chart_${iconIdx++}`;
+          const gOwnOp = getElementOwnOpacity(el, cs);
+          const gEffOp = inheritedCtx.opacity * gOwnOp;
+          const xml = serializeSvgFragment(el, rootSvg, gEffOp, rootRect);
+          const standaloneSvg = wrapStandaloneSvg([xml], rawBox, rootSvg);
+          const assetId = registerSvgAsset(assets, standaloneSvg, rawBox, rootSvg);
+          recordRaw(id, el, box, { kind: 'chart_canvas', groupId: inheritedCtx.groupId, chartKind: chartInfo.chartKind });
+          flatItems.push({
+            id,
+            name: layerName || 'ChartCanvas',
+            type: 'Canvas',
+            boundingBox: box,
+            assetId,
+            chartMeta: {
+              chartKind: chartInfo.chartKind,
+              axisTicks: chartInfo.axisTicks,
+              dataBarsCount: chartInfo.dataBarsCount,
+              wavyCurves: chartInfo.wavyCurves,
+              axisLabels: chartInfo.axisLabels,
+              seriesColors: chartInfo.seriesColors
+            },
+            canvasHint: `数据图表区域（${chartInfo.chartKind}），预览保留原始 SVG 绘制层序；AI 实现时请使用原生 Canvas / ECharts / 图表组件按 chartMeta 还原动态图表，禁止逐路径硬编码。`,
+            ...(inheritedCtx.clipBox ? { _clipBox: inheritedCtx.clipBox } : {}),
+            _paintOrder: paintOrder++,
+            _rawBox: rawBox,
+            _rawIds: [id],
+            _groupId: inheritedCtx.groupId || layerName,
+            unparsedEffects: []
+          });
+          return;
+        }
+
         // Compute inherited context for children
         const ownOp = getElementOwnOpacity(el, cs);
         const nextOpacity = inheritedCtx.opacity * ownOp;
@@ -1320,8 +1430,9 @@
         return;
       }
 
-      // 5. Empty stroke shell (closed rect/circle/ellipse or rect-like path border only) -> merge into matching Box
-      const isClosedBorderShape = tag === 'rect' || tag === 'circle' || tag === 'ellipse' || (tag === 'path' && isRectLikePath(d, box));
+      // 5. Empty stroke shell (closed rect/circle/ellipse or rect-like/evenodd-ring path border only) -> merge into matching Box
+      const isEvenOddRing = tag === 'path' && hasBorder && Boolean(detectEvenOddBorderRing(el, cs, box, style?.border?.all?.paint));
+      const isClosedBorderShape = tag === 'rect' || tag === 'circle' || tag === 'ellipse' || (tag === 'path' && (isRectLikePath(d, box) || isEvenOddRing));
       if (!hasFill && hasBorder && isClosedBorderShape && (box.width > 24 || box.height > 20)) {
         const rawId = `#stroke_${borderShells.length + 1}`;
         const cr = parseCornerRadius(el, box);
