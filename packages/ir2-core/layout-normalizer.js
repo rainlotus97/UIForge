@@ -241,7 +241,7 @@
         }
       }
 
-      // Clean up tiny noise left/top margins that break alignment
+      // Clean up tiny noise left/top margins that break alignment, and align sibling left margins within symTol
       if (node.type === 'Column') {
         for (const ch of flowChildren) {
           if (ch.layout?.margin) {
@@ -253,6 +253,27 @@
             }
             if (!ch.layout.margin.top && !ch.layout.margin.right && !ch.layout.margin.bottom && !ch.layout.margin.left) {
               delete ch.layout.margin;
+            }
+          }
+        }
+        const nonZeroLefts = flowChildren
+          .map(ch => ch.layout?.margin?.left || 0)
+          .filter(v => v > 0);
+        if (nonZeroLefts.length >= 2) {
+          const minL = Math.min(...nonZeroLefts);
+          const maxL = Math.max(...nonZeroLefts);
+          if (maxL - minL <= symTol) {
+            const counts = new Map();
+            for (const v of nonZeroLefts) counts.set(v, (counts.get(v) || 0) + 1);
+            let modeL = nonZeroLefts[0];
+            let bestCount = -1;
+            for (const [v, c] of counts.entries()) {
+              if (c > bestCount) { bestCount = c; modeL = v; }
+            }
+            for (const ch of flowChildren) {
+              if (ch.layout?.margin?.left > 0) {
+                ch.layout.margin.left = modeL;
+              }
             }
           }
         }

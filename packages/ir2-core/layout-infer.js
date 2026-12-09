@@ -1533,7 +1533,8 @@
             col.layout.minWidth = { mode: 'fixed', value: 0 };
             return col;
           });
-          finalItems.push(buildRowFromNodes(rowItems, pBox.width));
+          const innerW = Math.max(1, pBox.width - pBorderW * 2 - (node.layout.padding?.left || 0) - (node.layout.padding?.right || 0));
+          finalItems.push(buildRowFromNodes(rowItems, innerW));
         }
         i++;
       }
@@ -1671,6 +1672,10 @@
       if (isStyledTwoEndRow) {
         node.layout.justifyContent = 'space-between';
         node.layout.gap = 8;
+        const actualRightPad = Math.max(0, round(rightEdgeGap - pBorderW));
+        if (node.layout.padding && actualRightPad > (node.layout.padding.right || 0)) {
+          node.layout.padding.right = actualRightPad;
+        }
         for (const ch of rowBuilt.children) {
           if (ch.type === 'Text') {
             ch.layout.flexShrink = 0;
