@@ -72,6 +72,7 @@
   function getNodeVerticalOverhang(node) {
     if (!node) return 0;
     if (node.type === 'Text') {
+      if (node.layout?.height?.mode === 'fixed') return 0;
       const inkH = node._inkHeight ?? node.layout?.boundingBox?.height ?? 0;
       const lh = node.text?.style?.lineHeight?.value;
       if (Number.isFinite(lh) && lh > inkH) {
@@ -80,10 +81,11 @@
       return 0;
     }
     if (node.type === 'Row' && Array.isArray(node.children) && node.children.length > 0) {
+      if (node.layout?.height?.mode === 'fixed') return 0;
       const rowH = node.layout?.boundingBox?.height || 0;
       let maxOv = 0;
       for (const ch of node.children) {
-        if (ch.type === 'Text') {
+        if (ch.type === 'Text' && ch.layout?.height?.mode !== 'fixed') {
           const lh = ch.text?.style?.lineHeight?.value || 0;
           // Only count overhang if the Text line-box actually extends beyond the Row's own boundingBox
           if (lh > rowH) {
@@ -202,17 +204,34 @@
       if (node.type === 'Column' && flowChildren.length >= 2 && Number.isFinite(L.gap) && L.gap > 0) {
         let totalOverhang = 0;
         let pairs = 0;
+        const pairOverhangs = [];
         for (let i = 1; i < flowChildren.length; i++) {
           const prevOv = getNodeVerticalOverhang(flowChildren[i - 1]);
           const currOv = getNodeVerticalOverhang(flowChildren[i]);
-          if (prevOv > 0 || currOv > 0) {
-            totalOverhang += prevOv + currOv;
+          const pairOv = round(prevOv + currOv, 1);
+          pairOverhangs.push(pairOv);
+          if (pairOv > 0) {
+            totalOverhang += pairOv;
             pairs++;
           }
         }
-        if (pairs > 0) {
+        if (pairs > 0 && pairs === flowChildren.length - 1) {
           const avgOverhang = totalOverhang / pairs;
           L.gap = Math.max(0, round(L.gap - avgOverhang, 1));
+        } else if (pairs > 0) {
+          // Mixed Column (e.g., fixed-height Rows with ov=0 plus loose Text Rows with ov>0):
+          // preserve L.gap for ov=0 pairs and absorb pair overhang into child margin.top.
+          for (let i = 1; i < flowChildren.length; i++) {
+            const pairOv = pairOverhangs[i - 1];
+            if (pairOv > 0) {
+              const ch = flowChildren[i];
+              ch.layout = ch.layout || {};
+              ch.layout.margin = ch.layout.margin || { top: 0, right: 0, bottom: 0, left: 0 };
+              if ((ch.layout.margin.top || 0) > 0) {
+                ch.layout.margin.top = Math.max(0, round(ch.layout.margin.top - pairOv, 1));
+              }
+            }
+          }
         }
         if (snapGrid && L.gap >= baseUnit) {
           const snappedGap = snapToUnit(L.gap, baseUnit);
