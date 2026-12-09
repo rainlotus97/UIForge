@@ -884,31 +884,49 @@
     return sameBand && (totalM >= 3 || (children.length >= 2 && box.width >= box.height * 1.15));
   }
 
-  function isCompactVectorGroup(el, box, layerName, getBoxFn) {
-    if (box.width <= 0 || box.height <= 0 || box.width > 64 || box.height > 64) return false;
+  function isCompactVectorGroup(el, box, layerName, getBoxFn, viewport = null) {
+    if (box.width <= 0 || box.height <= 0) return false;
+    const isSmall = box.width <= 64 && box.height <= 64;
+    const isIllustration =
+      !isSmall &&
+      box.width <= 240 &&
+      box.height <= 240 &&
+      (!viewport || (box.width < viewport.width * 0.6 && box.height < viewport.height * 0.7));
+    if (!isSmall && !isIllustration) return false;
     if (layerName && INTERACTIVE_OR_CONTAINER_RE.test(layerName)) return false;
-    if (layerName && ICON_NAME_RE.test(layerName)) return true;
-    if (el.getAttribute('clip-path') || el.getAttribute('mask')) return true;
+    if (isSmall && layerName && ICON_NAME_RE.test(layerName)) return true;
 
     const descendants = Array.from(el.querySelectorAll('*'));
     const hasText = descendants.some(d => d.tagName.toLowerCase() === 'text' || d.tagName.toLowerCase() === 'foreignobject');
     if (hasText) return false;
 
+    let curvedOrPolygonCount = 0;
     for (const d of descendants) {
       const dt = d.tagName.toLowerCase();
-      if (dt === 'rect') {
-        const rb = getBoxFn ? getBoxFn(d) : { width: parseFloat(d.getAttribute('width') || '0'), height: parseFloat(d.getAttribute('height') || '0') };
-        if (rb.width >= 24 && rb.height >= 16) return false;
-      }
       if (dt === 'path') {
         const pb = getBoxFn ? getBoxFn(d) : box;
-        if (isOutlinedTextPath(d.getAttribute('d') || '', pb)) return false;
+        const dAttr = d.getAttribute('d') || '';
+        if (isOutlinedTextPath(dAttr, pb)) return false;
+        if (!isRectLikePath(dAttr, pb)) curvedOrPolygonCount++;
+      } else if (dt === 'ellipse' || dt === 'circle' || dt === 'polygon' || dt === 'polyline') {
+        curvedOrPolygonCount++;
+      } else if (isSmall && dt === 'rect') {
+        const rb = getBoxFn ? getBoxFn(d) : { width: parseFloat(d.getAttribute('width') || '0'), height: parseFloat(d.getAttribute('height') || '0') };
+        if (rb.width >= 24 && rb.height >= 16) return false;
       }
     }
 
     const primitives = descendants.filter(d => !IGNORE_TAGS.has(d.tagName.toLowerCase()) && d.tagName.toLowerCase() !== 'g');
     const nonRectCount = primitives.filter(d => d.tagName.toLowerCase() !== 'rect').length;
-    return primitives.length >= 1 && nonRectCount >= 1;
+
+    if (isSmall) {
+      if (el.getAttribute('clip-path') || el.getAttribute('mask')) return true;
+      return primitives.length >= 1 && nonRectCount >= 1;
+    }
+
+    // Multi-layer vector illustration (e.g. 3D battery/device graphic up to 240x240)
+    if ((el.getAttribute('clip-path') || el.getAttribute('mask')) && curvedOrPolygonCount >= 2) return true;
+    return curvedOrPolygonCount >= 3 && primitives.length >= 4;
   }
 
   /** Detect data-visualization / chart <g> via axis ticks, gridlines, bars, or wavy curve paths */
@@ -1265,7 +1283,7 @@
           return;
         }
 
-        if (tag === 'g' && isCompactVectorGroup(el, box, layerName, getBox)) {
+        if (tag === 'g' && isCompactVectorGroup(el, box, layerName, getBox, viewport)) {
           const id = `icon_${iconIdx++}`;
           const xml = serializeSvgFragment(el, rootSvg, inheritedCtx.opacity, rootRect);
           recordRaw(id, el, box, { kind: 'vector_group', groupId: inheritedCtx.groupId });

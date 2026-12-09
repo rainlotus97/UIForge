@@ -388,3 +388,58 @@ test('LayoutNormalizer keeps segmented tab pill inside outer capsule and Handoff
   assert.ok(valRes.errors.some(e => e.includes('boundingBox')));
   assert.ok(valRes.errors.some(e => e.includes('layout.gap')));
 });
+
+test('LayoutInfer guards isStyledTwoEndRow on left-aligned banners and HtmlEmitter projects gradient border stops', () => {
+  const flatNodes = [
+    {
+      id: 'card_1',
+      type: 'Box',
+      boundingBox: { x: 36, y: 36, width: 500, height: 100 },
+      _paintOrder: 1,
+      style: {
+        fills: [{ type: 'solid', color: { value: '#202536' } }],
+        border: {
+          align: 'inside',
+          all: {
+            width: 2,
+            style: 'solid',
+            paint: {
+              type: 'linearGradient',
+              angle: 117,
+              startPoint: { x: 0.047, y: -0.666 },
+              endPoint: { x: 1.202, y: 2.307 },
+              stops: [
+                { color: { value: '#6C6F7F' }, position: 0 },
+                { color: { value: '#0E1019' }, position: 1 }
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      id: 'icon_box',
+      type: 'Box',
+      boundingBox: { x: 52, y: 52, width: 68, height: 68 },
+      _paintOrder: 2,
+      style: { fills: [{ type: 'solid', color: { value: 'rgba(73, 83, 101, 0.4)' } }] }
+    },
+    {
+      id: 'T1',
+      type: 'Text',
+      boundingBox: { x: 181, y: 73, width: 262, height: 23 },
+      _paintOrder: 3,
+      text: { content: '请缩小海图级别查看气象', style: { fontSize: 22, fontWeight: 400, fill: { type: 'solid', color: { value: '#FFFFFF' } } } }
+    }
+  ];
+
+  const doc = LayoutInfer.buildIR2Document({ viewport: { width: 584, height: 184 }, assets: {}, flatNodes });
+  const card = doc.root.children[0];
+  assert.notEqual(card.layout.justifyContent, 'space-between');
+  assert.equal(card.layout.gap, 61);
+  assert.ok((card.layout.padding?.right || 0) <= 20, `Expected small right padding, got ${card.layout.padding?.right}`);
+
+  const HtmlEmitter = require('../packages/emitters/html-emitter');
+  const html = HtmlEmitter.emitHtmlDocument(doc, { scaleMode: 'fixed' });
+  assert.ok(html.includes('linear-gradient(117deg, #6C6F7F -2%, #0E1019 130%)'), 'Expected projected gradient border stops');
+});

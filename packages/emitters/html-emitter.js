@@ -38,7 +38,7 @@
 .ir2-scroll::-webkit-scrollbar-thumb { background: rgba(255,255,255,0.22); border-radius: 999px; }
 `.trim();
 
-  function paintToCssBackground(paint, assets, asImageLayer = false) {
+  function paintToCssBackground(paint, assets, asImageLayer = false, targetBox = null) {
     if (!paint) return '';
     const op = paint.opacity ?? 1;
     if (paint.type === 'solid') {
@@ -46,7 +46,28 @@
       return asImageLayer ? `linear-gradient(${c}, ${c})` : c;
     }
     if (paint.type === 'linearGradient') {
-      const stops = (paint.stops || []).map(s => `${normalizeColor(s.color.value, op) || s.color.value} ${Math.round(s.position * 100)}%`);
+      let tStart = 0;
+      let tSpan = 1;
+      if (paint.startPoint && paint.endPoint && targetBox && targetBox.width > 0 && targetBox.height > 0) {
+        const w = targetBox.width;
+        const h = targetBox.height;
+        const rad = (((paint.angle ?? 90) - 90) * Math.PI) / 180;
+        const ux = Math.cos(rad);
+        const uy = Math.sin(rad);
+        const halfCssLen = (Math.abs(ux) * w + Math.abs(uy) * h) / 2;
+        if (halfCssLen > 1e-4) {
+          const cx = w * 0.5;
+          const cy = h * 0.5;
+          const d1 = (paint.startPoint.x * w - cx) * ux + (paint.startPoint.y * h - cy) * uy;
+          const d2 = (paint.endPoint.x * w - cx) * ux + (paint.endPoint.y * h - cy) * uy;
+          tStart = (d1 + halfCssLen) / (2 * halfCssLen);
+          tSpan = (d2 + halfCssLen) / (2 * halfCssLen) - tStart;
+        }
+      }
+      const stops = (paint.stops || []).map(s => {
+        const pos = Math.round((tStart + s.position * tSpan) * 100);
+        return `${normalizeColor(s.color.value, op) || s.color.value} ${pos}%`;
+      });
       return `linear-gradient(${paint.angle}deg, ${stops.join(', ')})`;
     }
     if (paint.type === 'radialGradient') {
@@ -184,12 +205,12 @@
     if (st) {
       if (Array.isArray(st.fills) && st.fills.length > 0) {
         if (st.fills.length === 1 && st.fills[0].type === 'solid') {
-          styles.backgroundColor = paintToCssBackground(st.fills[0], assets, false);
+          styles.backgroundColor = paintToCssBackground(st.fills[0], assets, false, node.layout?.boundingBox);
         } else if (st.fills.length === 1) {
-          const bg = paintToCssBackground(st.fills[0], assets, false);
+          const bg = paintToCssBackground(st.fills[0], assets, false, node.layout?.boundingBox);
           if (bg) styles.background = bg;
         } else {
-          const layers = [...st.fills].reverse().map(f => paintToCssBackground(f, assets, true)).filter(Boolean);
+          const layers = [...st.fills].reverse().map(f => paintToCssBackground(f, assets, true, node.layout?.boundingBox)).filter(Boolean);
           if (layers.length) styles.background = layers.join(', ');
         }
       }
@@ -203,7 +224,7 @@
           } else if (b.paint?.type === 'linearGradient') {
             classes.push('ir2-grad-border');
             styles['--ir2-gb-w'] = `${b.width}px`;
-            styles['--ir2-gb-bg'] = paintToCssBackground(b.paint, assets);
+            styles['--ir2-gb-bg'] = paintToCssBackground(b.paint, assets, false, node.layout?.boundingBox);
           }
         } else {
           for (const side of ['top', 'right', 'bottom', 'left']) {

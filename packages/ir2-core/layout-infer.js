@@ -1694,12 +1694,15 @@
       node.layout.alignItems = rowBuilt.layout.alignItems;
       // For styled 2-child containers (e.g. [value ... unit] input boxes), prefer space-between
       // over a huge rigid pixel gap so wider text values never get crushed into ellipsis.
+      const leftChild = rowBuilt.children[0];
+      const leftEdgeGap = leftChild ? (leftChild.layout.boundingBox.x - pBox.x) : 0;
       const rightChild = rowBuilt.children[1];
       const rightEdgeGap = rightChild ? ((pBox.x + pBox.width) - (rightChild.layout.boundingBox.x + rightChild.layout.boundingBox.width)) : Infinity;
       const isStyledTwoEndRow =
         rowBuilt.children.length === 2 &&
         !rowBuilt.layout.justifyContent &&
         (rowBuilt.layout.gap || 0) >= 24 &&
+        rightEdgeGap <= Math.max(36, leftEdgeGap * 2.2) &&
         rightEdgeGap <= Math.max(36, pBox.width * 0.22) &&
         Boolean(node.style?.fills?.length || node.style?.border);
       if (isStyledTwoEndRow) {
