@@ -547,7 +547,7 @@
         try {
           const esc = typeof CSS !== 'undefined' && CSS.escape ? CSS.escape(id) : id.replace(/"/g, '\\"');
           const defEl = rootSvg.querySelector('#' + esc) || rootSvg.querySelector(`[id="${esc}"]`);
-          if (defEl) {
+          if (defEl && defEl.tagName.toLowerCase() !== 'clippath') {
             defPieces.push(Serializer ? new Serializer().serializeToString(defEl) : defEl.outerHTML || '');
           }
         } catch (_) { }
@@ -1341,10 +1341,10 @@
           return;
         }
 
-        // Clipped or masked non-text graphic <g> (e.g. donut/pie chart rings or masked icons > 64px) -> atomic Vector/Canvas
-        const gMaskOrClip = tag === 'g' && (el.getAttribute('mask') || el.getAttribute('clip-path'));
+        // Masked non-text graphic <g> (e.g. alpha-masked donut/pie chart rings > 64px) -> atomic Vector
+        const gMaskOnly = tag === 'g' && Boolean(el.getAttribute('mask'));
         const isRootSizedGroup = viewport && box.width >= viewport.width * 0.85 && box.height >= viewport.height * 0.80;
-        if (gMaskOrClip && !isRootSizedGroup && box.width > 0 && box.height > 0 && box.width <= 320 && box.height <= 320) {
+        if (gMaskOnly && !isRootSizedGroup && box.width > 0 && box.height > 0 && box.width <= 320 && box.height <= 320) {
           const desc = Array.from(el.querySelectorAll('*'));
           const hasTextInside = desc.some(d => {
             const dt = d.tagName.toLowerCase();
@@ -1523,12 +1523,12 @@
 
       const dashAttr = (el.getAttribute('stroke-dasharray') || (cs && cs.strokeDasharray) || '').trim();
       const hasDashArray = Boolean(dashAttr && dashAttr !== 'none');
-      const hasSelfMaskOrClip = Boolean(el.getAttribute('mask') || el.getAttribute('clip-path'));
+      const hasSelfMask = Boolean(el.getAttribute('mask'));
 
       // 5. Empty stroke shell (closed rect/circle/ellipse or rect-like/evenodd-ring path border only) -> merge into matching Box
       const isEvenOddRing = tag === 'path' && hasBorder && Boolean(detectEvenOddBorderRing(el, cs, box, style?.border?.all?.paint));
       const isClosedBorderShape = tag === 'rect' || tag === 'circle' || tag === 'ellipse' || (tag === 'path' && (isRectLikePath(d, box) || isEvenOddRing));
-      if (!hasFill && hasBorder && !hasDashArray && !hasSelfMaskOrClip && isClosedBorderShape && (box.width > 24 || box.height > 20)) {
+      if (!hasFill && hasBorder && !hasDashArray && !hasSelfMask && isClosedBorderShape && (box.width > 24 || box.height > 20)) {
         const rawId = `#stroke_${borderShells.length + 1}`;
         const cr = parseCornerRadius(el, box);
         borderShells.push({ rawId, box, border: style.border, borderRadius: cr, name: layerName, clipBox: inheritedCtx.clipBox, paintOrder: paintOrder++ });
@@ -1536,8 +1536,8 @@
         return;
       }
 
-      // 6. <circle> / <ellipse> -> Box with full borderRadius + aspectRatio (unless dashed/masked/clipped -> Vector)
-      if ((tag === 'circle' || tag === 'ellipse') && !hasDashArray && !hasSelfMaskOrClip) {
+      // 6. <circle> / <ellipse> -> Box with full borderRadius + aspectRatio (unless dashed/masked -> Vector)
+      if ((tag === 'circle' || tag === 'ellipse') && !hasDashArray && !hasSelfMask) {
         if (hasFill || hasBorder) {
           const id = `circle_${boxIdx++}`;
           const hasHeavyBlur = Boolean(style?.filters?.some(f => f.type === 'blur' && f.radius >= 10));
@@ -1560,8 +1560,8 @@
         }
       }
 
-      // 7. <rect> -> Box (preserve transformed <pattern> or masked/clipped rects as lossless Vector)
-      if (tag === 'rect' && !hasSelfMaskOrClip) {
+      // 7. <rect> -> Box (preserve transformed <pattern> or masked rects as lossless Vector)
+      if (tag === 'rect' && !hasSelfMask) {
         if (!hasFill && !hasBorder) return;
         const rawFillAttr = el.getAttribute('fill') || (cs && cs.fill) || '';
         const fillDef = rawFillAttr.includes('url(') ? queryDefByUrl(rootSvg, rawFillAttr) : null;
