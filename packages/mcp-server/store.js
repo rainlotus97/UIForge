@@ -4,7 +4,7 @@ const os = require('os');
 const crypto = require('crypto');
 
 function getStoreDir() {
-  return process.env.IR2_MCP_STORE_DIR || path.join(os.homedir(), '.ir2-workbench', 'mcp-store');
+  return process.env.UI_FORGE_STORE_DIR || process.env.IR2_MCP_STORE_DIR || path.join(os.homedir(), '.ui-forge', 'store');
 }
 
 function ensureDir(dir) {
@@ -101,6 +101,12 @@ function saveBundle(payload) {
       fs.writeFileSync(irPath, jsonStr, 'utf8');
     }
 
+    let svgPath = null;
+    if (typeof item.rawSvg === 'string' && item.rawSvg.trim()) {
+      svgPath = path.join(itemDir, 'source.svg');
+      fs.writeFileSync(svgPath, item.rawSvg, 'utf8');
+    }
+
     let blueprintPath = null;
     if (item.blueprintJson) {
       blueprintPath = path.join(itemDir, 'blueprint-ir2-lite.json');
@@ -147,6 +153,7 @@ function saveBundle(payload) {
       targetLang,
       viewport: item.viewport || null,
       imagePath,
+      svgPath,
       irPath,
       blueprintPath,
       handoffPath,
@@ -229,6 +236,146 @@ function updateBundleStatus(query, status) {
   return target;
 }
 
+function saveItemToBundle(bundleId, itemPayload, newBundleMeta = {}) {
+  const index = readIndex();
+  const existing = bundleId ? index.bundles.find(b => b.id === bundleId) : null;
+  if (!existing) {
+    return saveBundle({
+      title: newBundleMeta.title || itemPayload?.name || '未命名需求',
+      reqLink: newBundleMeta.reqLink || '',
+      notes: newBundleMeta.notes || '',
+      targetLang: newBundleMeta.targetLang || itemPayload?.targetLang || 'html',
+      items: itemPayload ? [itemPayload] : []
+    });
+  }
+
+  // Update or append item while preserving other items in the bundle
+  const storeDir = getStoreDir();
+  const bundleDir = path.join(storeDir, 'bundles', existing.id);
+  ensureDir(bundleDir);
+
+  const itemId = itemPayload.id || `ui_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`;
+  const itemDir = path.join(bundleDir, 'items', safeFileName(itemId, 'ui_item'));
+  ensureDir(itemDir);
+
+  let imagePath = null;
+  if (itemPayload.pngDataUrl) {
+    const p = path.join(itemDir, 'ground-truth.png');
+    if (writeBase64Png(p, itemPayload.pngDataUrl)) imagePath = p;
+  }
+  let svgPath = null;
+  if (typeof itemPayload.rawSvg === 'string' && itemPayload.rawSvg.trim()) {
+    svgPath = path.join(itemDir, 'source.svg');
+    fs.writeFileSync(svgPath, itemPayload.rawSvg, 'utf8');
+  }
+  let irPath = null;
+  if (itemPayload.irJson) {
+    irPath = path.join(itemDir, 'design-ir2.json');
+    fs.writeFileSync(irPath, typeof itemPayload.irJson === 'string' ? itemPayload.irJson : JSON.stringify(itemPayload.irJson, null, 2), 'utf8');
+  }
+  let blueprintPath = null;
+  if (itemPayload.blueprintJson) {
+    blueprintPath = path.join(itemDir, 'blueprint-ir2-lite.json');
+    fs.writeFileSync(blueprintPath, typeof itemPayload.blueprintJson === 'string' ? itemPayload.blueprintJson : JSON.stringify(itemPayload.blueprintJson, null, 2), 'utf8');
+  }
+  let handoffPath = null;
+  if (itemPayload.handoffMd) {
+    handoffPath = path.join(itemDir, 'AGENT_HANDOFF.md');
+    fs.writeFileSync(handoffPath, String(itemPayload.handoffMd), 'utf8');
+  }
+  const codeFiles = {};
+  const targetLang = itemPayload.targetLang || existing.targetLang || 'html';
+  if (itemPayload.code && typeof itemPayload.code === 'object') {
+    const codeDir = path.join(itemDir, 'code');
+    ensureDir(codeDir);
+    for (const [langKey, codeContent] of Object.entries(itemPayload.code)) {
+      if (typeof codeContent !== 'string' || !codeContent) continue;
+      const meta = LANG_FILE_MAP[langKey];
+      const cp = path.join(codeDir, meta ? meta.file : `${safeFileName(langKey)}.txt`);
+      fs.writeFileSync(cp, codeContent, 'utf8');
+      codeFiles[langKey] = cp;
+    }
+  }
+  let assetsDir = null;
+  if (Array.isArray(itemPayload.svgAssets) && itemPayload.svgAssets.length > 0) {
+    assetsDir = path.join(itemDir, 'assets');
+    ensureDir(assetsDir);
+    for (const asset of itemPayload.svgAssets) {
+      if (asset && asset.id && typeof asset.content === 'string') {
+        fs.writeFileSync(path.join(assetsDir, `${safeFileName(asset.id)}.svg`), asset.content, 'utf8');
+      }
+    }
+  }
+
+  const savedItem = {
+    id: itemId,
+    name: String(itemPayload.name || '未命名组件').trim(),
+    notes: String(itemPayload.notes || '').trim(),
+    targetLang,
+    viewport: itemPayload.viewport || null,
+    imagePath,
+    svgPath,
+    irPath,
+    blueprintPath,
+    handoffPath,
+    codeFiles,
+    assetsDir
+  };
+
+  const prevIdx = existing.items.findIndex(it => it.id === itemId);
+  if (prevIdx >= 0) {
+    existing.items[prevIdx] = savedItem;
+  } else {
+    existing.items.push(savedItem);
+  }
+  existing.updatedAt = new Date().toISOString();
+  writeIndex(index);
+  return existing;
+}
+
+function updateBundleMeta(bundleId, updates = {}) {
+  const index = readIndex();
+  const target = index.bundles.find(b => b.id === bundleId);
+  if (!target) return null;
+  if (typeof updates.title === 'string') target.title = updates.title.trim() || target.title;
+  if (typeof updates.reqLink === 'string') target.reqLink = updates.reqLink.trim();
+  if (typeof updates.notes === 'string') target.notes = updates.notes.trim();
+  if (typeof updates.targetLang === 'string') target.targetLang = updates.targetLang;
+  if (typeof updates.status === 'string') target.status = updates.status;
+  target.updatedAt = new Date().toISOString();
+  writeIndex(index);
+  return target;
+}
+
+function removeItemFromBundle(bundleId, itemId) {
+  const index = readIndex();
+  const target = index.bundles.find(b => b.id === bundleId);
+  if (!target) return null;
+  target.items = (target.items || []).filter(it => it.id !== itemId);
+  target.updatedAt = new Date().toISOString();
+  writeIndex(index);
+  return target;
+}
+
+function readItemPayload(bundleId, itemId) {
+  const index = readIndex();
+  const bundle = index.bundles.find(b => b.id === bundleId);
+  if (!bundle) return null;
+  const item = (bundle.items || []).find(it => it.id === itemId);
+  if (!item) return null;
+  let rawSvg = '';
+  if (item.svgPath && fs.existsSync(item.svgPath)) {
+    rawSvg = fs.readFileSync(item.svgPath, 'utf8');
+  }
+  let irDoc = null;
+  if (item.irPath && fs.existsSync(item.irPath)) {
+    try {
+      irDoc = JSON.parse(fs.readFileSync(item.irPath, 'utf8'));
+    } catch (_) { }
+  }
+  return { bundle, item, rawSvg, irDoc };
+}
+
 function deleteBundle(bundleId) {
   const index = readIndex();
   const next = index.bundles.filter(b => b.id !== bundleId);
@@ -241,6 +388,10 @@ function deleteBundle(bundleId) {
 module.exports = {
   getStoreDir,
   saveBundle,
+  saveItemToBundle,
+  updateBundleMeta,
+  removeItemFromBundle,
+  readItemPayload,
   listBundles,
   findBundle,
   findUiItem,

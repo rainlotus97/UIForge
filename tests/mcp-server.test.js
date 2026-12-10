@@ -114,7 +114,98 @@ test('MCP stdio server responds to initialize, tools/list, and tools/call over J
   });
 
   child.kill();
-  assert.equal(responses[0].result.serverInfo.name, 'ir2-workbench-mcp');
+  assert.equal(responses[0].result.serverInfo.name, 'ui-forge');
   assert.equal(responses[1].result.tools.length, 4);
   assert.match(responses[2].result.content[0].text, /系统重启与状态栏改版/);
+});
+
+test('Store supports incremental saveItemToBundle, updateBundleMeta, readItemPayload, and SSE/HTTP MCP server', async () => {
+  const b = store.saveItemToBundle(null, {
+    id: 'item_a',
+    name: '登录框',
+    notes: '含账号密码输入',
+    targetLang: 'html',
+    rawSvg: '<svg width="100" height="50"></svg>',
+    irJson: { root: { id: 'box', type: 'Box' } }
+  }, { title: '登录需求', reqLink: 'https://req.example/1' });
+
+  assert.equal(b.items.length, 1);
+
+  const b2 = store.saveItemToBundle(b.id, {
+    id: 'item_b',
+    name: '错误提示条',
+    notes: '密码错误时展示',
+    targetLang: 'html',
+    rawSvg: '<svg width="200" height="30"></svg>',
+    irJson: { root: { id: 'toast', type: 'Row' } }
+  });
+  assert.equal(b2.items.length, 2);
+
+  const loaded = store.readItemPayload(b.id, 'item_a');
+  assert.equal(loaded.rawSvg, '<svg width="100" height="50"></svg>');
+  assert.equal(loaded.irDoc.root.id, 'box');
+
+  const updatedMeta = store.updateBundleMeta(b.id, { status: 'in_progress', notes: '整体登录流程' });
+  assert.equal(updatedMeta.status, 'in_progress');
+  assert.equal(updatedMeta.notes, '整体登录流程');
+
+  // Test HTTP /mcp Streamable HTTP + /sse + /message on startDevServer
+  const http = require('http');
+  const { startServer } = require('../scripts/serve');
+  const srv = await startServer(0);
+  const { port } = srv.address();
+
+  try {
+    // 1) POST /mcp
+    const mcpResp = await fetch(`http://127.0.0.1:${port}/mcp`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 10, method: 'tools/call', params: { name: 'list_requirements', arguments: {} } })
+    }).then(r => r.json());
+    assert.match(mcpResp.result.content[0].text, /登录需求/);
+
+    // 2) GET /sse + POST /message
+    await new Promise((resolve, reject) => {
+      let timer;
+      const done = (err) => {
+        if (timer) clearTimeout(timer);
+        if (err) reject(err);
+        else resolve();
+      };
+      const req = http.get(`http://127.0.0.1:${port}/sse`, (res) => {
+        let sseData = '';
+        let posted = false;
+        res.setEncoding('utf8');
+        res.on('data', async (chunk) => {
+          sseData += chunk;
+          const epMatch = sseData.match(/event: endpoint\ndata: ([^\n]+)/);
+          if (epMatch && !posted) {
+            posted = true;
+            try {
+              const postRes = await fetch(`http://127.0.0.1:${port}${epMatch[1].trim()}`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ jsonrpc: '2.0', id: 11, method: 'initialize', params: {} })
+              });
+              assert.equal(postRes.status, 202);
+            } catch (e) {
+              req.destroy();
+              done(e);
+            }
+          }
+          if (sseData.includes('"id":11') && sseData.includes('ui-forge')) {
+            req.destroy();
+            done();
+          }
+        });
+      });
+      req.on('error', (err) => {
+        if (err && err.code !== 'ECONNRESET') done(err);
+      });
+      timer = setTimeout(() => { req.destroy(); done(new Error('SSE timeout')); }, 4000);
+    });
+  } finally {
+    srv.closeAllConnections?.();
+    srv.close();
+  }
 });

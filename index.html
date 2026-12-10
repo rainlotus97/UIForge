@@ -3,13 +3,25 @@
 <head>
   <meta charset="UTF-8" />
   <link rel="icon" href="data:," />
-  <title>IR2 跨端 UI 节点树构建与加工工作台 v2.2</title>
+  <title>UI Forge — 跨端 UI 加工台与需求集合</title>
   <link rel="stylesheet" href="./styles.css" />
 </head>
 <body>
   <header class="header">
     <div class="header-top">
-      <h2>IR2 跨端 UI 加工工作台 v2.2</h2>
+      <div class="brand-nav">
+        <h2>UI Forge</h2>
+        <div class="page-tabs">
+          <button class="page-tab active" data-page="workbench">🛠️ SVG 加工台</button>
+          <button class="page-tab" data-page="requirements">📁 需求集合 (<span id="lblSavedReqCount">0</span>)</button>
+        </div>
+      </div>
+      <div class="mcp-badge" id="mcpEndpointBadge" title="点击复制 SSE MCP 地址（用于 Antigravity / Claude / Codex 接入）">
+        MCP SSE: <code>http://127.0.0.1:4173/sse</code>
+      </div>
+    </div>
+
+    <div id="workbenchHeaderControls">
       <div class="toolbar">
         <input type="file" id="fileInput" accept=".svg" />
         <button class="primary" id="btnParse">1. 解析并构建 IR2</button>
@@ -28,64 +40,36 @@
         <button id="btnCopyIr">复制当前输出</button>
         <button id="btnDownloadIr">下载 ir2.json</button>
         <span class="sep"></span>
-        <button id="btnToggleBundleBar">需求组装与 MCP (<span id="lblBundleCount">0</span>) ▾</button>
+        <button id="btnResetWorkspace" title="仅清空当前临时画布与编辑内容，已保存的需求和组件完全保留">🔄 重置画布</button>
         <button id="btnToggleAdvanced">高级工具 ▾</button>
       </div>
-    </div>
 
-    <!-- 当前 SVG 命名/备注 & 一键加入需求栏 -->
-    <div class="item-meta-bar">
-      <label class="ctrl-label">
-        当前组件名称：
-        <input type="text" id="inpItemName" class="meta-input" placeholder="如：重启确认弹窗" />
-      </label>
-      <label class="ctrl-label meta-notes-wrap">
-        备注/交互说明：
-        <input type="text" id="inpItemNotes" class="meta-input meta-input-wide" placeholder="如：点击重启后弹出，确认返回登录页" />
-      </label>
-      <button class="primary" id="btnAddToBundle">+ 加入需求包</button>
-      <button id="btnQuickPushMcp" title="直接将当前单个组件推送到 MCP 需求池">⚡ 直接推送 MCP</button>
-    </div>
-
-    <div id="stateBar" class="state-bar hidden"></div>
-    <div id="status" class="status">上传或粘贴 SVG 源码后点击「1. 解析并构建 IR2」。中间渲染区可直接点击任意文字修改文案与字号。</div>
-  </header>
-
-  <!-- 需求组装与 MCP 推送抽屉 -->
-  <section id="bundleBar" class="bundle-bar hidden">
-    <div class="bundle-head">
-      <div class="bundle-fields">
+      <!-- 当前 SVG 命名/备注 & 保存到需求 -->
+      <div class="item-meta-bar">
         <label class="ctrl-label">
-          需求名称：
-          <input type="text" id="inpReqTitle" class="meta-input" placeholder="如：系统重启与状态栏改版" />
+          组件名称：
+          <input type="text" id="inpItemName" class="meta-input" placeholder="如：重启确认弹窗" />
         </label>
-        <label class="ctrl-label meta-notes-wrap">
-          需求链接/ID：
-          <input type="text" id="inpReqLink" class="meta-input meta-input-wide" placeholder="可选：外部需求文档或需求 MCP 链接/ID，供 Agent 自动联动读取" />
+        <label class="ctrl-label">
+          备注：
+          <input type="text" id="inpItemNotes" class="meta-input meta-input-wide" placeholder="如：点击重启后弹出，确认返回登录页" />
         </label>
-        <label class="ctrl-label meta-notes-wrap">
-          整体说明：
-          <input type="text" id="inpReqNotes" class="meta-input meta-input-wide" placeholder="可选：多组件之间的页面关系或整体拆解要求" />
+        <label class="ctrl-label">
+          归属需求：
+          <select id="selTargetBundle" style="max-width:190px;">
+            <option value="__new__">+ 新建需求</option>
+          </select>
         </label>
+        <input type="text" id="inpNewReqTitle" class="meta-input" placeholder="新需求名称（可选）" />
+        <input type="text" id="inpNewReqLink" class="meta-input" placeholder="需求链接/ID（可选）" />
+        <button class="primary" id="btnSaveToRequirement">💾 保存到需求</button>
       </div>
-      <div class="bundle-actions">
-        <button class="primary" id="btnPushMcp">🚀 推送需求包到 MCP</button>
-        <button id="btnRefreshMcpPool">刷新 MCP 池</button>
-        <button id="btnClearBundle">清空当前组装</button>
-        <button id="btnCloseBundleBar">收起</button>
-      </div>
+
+      <div id="stateBar" class="state-bar hidden"></div>
     </div>
-    <div class="bundle-body">
-      <div class="bundle-col">
-        <div class="bundle-col-title">当前组装中的 UI 组件（可组合多个 SVG）</div>
-        <div id="bundleItemList" class="bundle-list">尚未加入组件。加工好 SVG 并填写名称/备注后点击「+ 加入需求包」。</div>
-      </div>
-      <div class="bundle-col">
-        <div class="bundle-col-title">本地 MCP 需求池（Agent 可直接通过 MCP 读取，无需复制文案）</div>
-        <div id="mcpPoolList" class="bundle-list">点击「刷新 MCP 池」或推送后查看。</div>
-      </div>
-    </div>
-  </section>
+
+    <div id="status" class="status">上传或粘贴 SVG 源码后点击「1. 解析并构建 IR2」。保存后的组件与需求会持久化到本地，Agent 可通过 MCP 直接按 ID 调用。</div>
+  </header>
 
   <!-- 可折叠高级工具菜单栏（默认收起） -->
   <section id="advancedBar" class="hydrate-bar hidden">
@@ -143,7 +127,8 @@
     <textarea id="patchInput" rows="3" placeholder='可选 VLM 语义/文本回填 JSON，示例：{"T1": {"content": "友联6", "fontSize": 20, "role": "dynamic_value"}}'></textarea>
   </section>
 
-  <main class="workspace" id="workspaceGrid">
+  <!-- 页面 1：SVG 加工台 -->
+  <main class="workspace" id="pageWorkbench">
     <!-- 左栏：SVG 输入与实时校验/几何漂移报告 -->
     <section class="panel col-left" id="panelLeft">
       <div class="panel-collapse-strip hidden" id="stripLeft">
@@ -290,6 +275,78 @@
           </label>
         </div>
         <textarea id="jsonOutput" readonly placeholder="生成的 IR2 JSON / 跨端代码将显示在这里..."></textarea>
+      </div>
+    </section>
+  </main>
+
+  <!-- 页面 2：需求集合（目录树与展开子项管理） -->
+  <main class="req-page hidden" id="pageRequirements">
+    <section class="panel req-tree-panel">
+      <div class="panel-head">
+        <strong>📁 已保存的需求目录（支持展开查看/编辑子组件）</strong>
+        <div style="display:flex;gap:6px;align-items:center;">
+          <select id="selReqFilterStatus">
+            <option value="all">全部状态</option>
+            <option value="pending">⏳ 待实现</option>
+            <option value="in_progress">🚧 进行中</option>
+            <option value="completed">✅ 已完成</option>
+          </select>
+          <button class="primary" id="btnCreateEmptyReq">+ 新建需求</button>
+          <button id="btnRefreshReqTree">刷新</button>
+        </div>
+      </div>
+      <div id="reqTreeList" class="req-tree-list">正在加载已保存的需求...</div>
+    </section>
+
+    <section class="panel req-detail-panel">
+      <div class="panel-head">
+        <strong>需求详情与 Agent 联动信息</strong>
+        <span id="lblDetailShortId" class="badge">未选择需求</span>
+      </div>
+      <div id="reqDetailEmpty" class="req-detail-empty">
+        在左侧点击任意需求目录查看详情，或展开其下的 UI 子组件直接回载到「SVG 加工台」继续编辑。
+      </div>
+      <div id="reqDetailForm" class="req-detail-form hidden">
+        <label class="inline-field">
+          <span>需求名称：</span>
+          <input type="text" id="detReqTitle" class="meta-input" style="width:100%;" />
+        </label>
+        <label class="inline-field">
+          <span>外部需求链接 / ID（用于联动其他需求 MCP）：</span>
+          <input type="text" id="detReqLink" class="meta-input" style="width:100%;" placeholder="如：https://... 或需求单号" />
+        </label>
+        <div class="inline-row">
+          <label class="ctrl-label">
+            目标语言：
+            <select id="detReqLang">
+              <option value="html">HTML / CSS</option>
+              <option value="arkui">鸿蒙 ArkTS</option>
+              <option value="swiftui">iOS SwiftUI</option>
+              <option value="compose">Android Compose</option>
+              <option value="all">全部语言</option>
+            </select>
+          </label>
+          <label class="ctrl-label">
+            状态：
+            <select id="detReqStatus">
+              <option value="pending">⏳ 待实现</option>
+              <option value="in_progress">🚧 进行中</option>
+              <option value="completed">✅ 已完成</option>
+            </select>
+          </label>
+        </div>
+        <label class="inline-field">
+          <span>整体需求说明：</span>
+          <textarea id="detReqNotes" rows="4" style="flex:none;height:86px;font-family:inherit;font-size:12px;"></textarea>
+        </label>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <button class="primary" id="btnSaveReqMeta">保存需求信息</button>
+          <button id="btnDeleteReq" style="color:#cf222e;">删除该需求</button>
+        </div>
+        <div class="agent-tip-box">
+          <strong>🤖 Agent 调用方式（无需复制文案）：</strong>
+          <div id="agentTipText">在 Antigravity / Claude / Codex 中直接说：“请通过 ui-forge 读取并实现需求 <code>R-xxxxxx</code>”。</div>
+        </div>
       </div>
     </section>
   </main>

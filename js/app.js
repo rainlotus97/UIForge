@@ -32,7 +32,11 @@
     parseToken: 0,
     editingNodeId: null,
     editingOrigFontSize: null,
-    bundleItems: [],
+    activePage: 'workbench',
+    activeEditingBundleId: null,
+    activeEditingItemId: null,
+    selectedReqId: null,
+    expandedBundleIds: new Set(),
     mcpBundles: []
   };
 
@@ -71,7 +75,10 @@
     previewModeWrap: document.getElementById('previewModeWrap'),
     advancedBar: document.getElementById('advancedBar'),
     patchInput: document.getElementById('patchInput'),
-    workspaceGrid: document.getElementById('workspaceGrid'),
+    workspaceGrid: document.getElementById('pageWorkbench'),
+    pageWorkbench: document.getElementById('pageWorkbench'),
+    pageRequirements: document.getElementById('pageRequirements'),
+    workbenchHeaderControls: document.getElementById('workbenchHeaderControls'),
     panelLeft: document.getElementById('panelLeft'),
     innerLeft: document.getElementById('innerLeft'),
     stripLeft: document.getElementById('stripLeft'),
@@ -81,13 +88,21 @@
     selExportLang: document.getElementById('selExportLang'),
     inpItemName: document.getElementById('inpItemName'),
     inpItemNotes: document.getElementById('inpItemNotes'),
-    bundleBar: document.getElementById('bundleBar'),
-    lblBundleCount: document.getElementById('lblBundleCount'),
-    inpReqTitle: document.getElementById('inpReqTitle'),
-    inpReqLink: document.getElementById('inpReqLink'),
-    inpReqNotes: document.getElementById('inpReqNotes'),
-    bundleItemList: document.getElementById('bundleItemList'),
-    mcpPoolList: document.getElementById('mcpPoolList'),
+    selTargetBundle: document.getElementById('selTargetBundle'),
+    inpNewReqTitle: document.getElementById('inpNewReqTitle'),
+    inpNewReqLink: document.getElementById('inpNewReqLink'),
+    lblSavedReqCount: document.getElementById('lblSavedReqCount'),
+    reqTreeList: document.getElementById('reqTreeList'),
+    selReqFilterStatus: document.getElementById('selReqFilterStatus'),
+    lblDetailShortId: document.getElementById('lblDetailShortId'),
+    reqDetailEmpty: document.getElementById('reqDetailEmpty'),
+    reqDetailForm: document.getElementById('reqDetailForm'),
+    detReqTitle: document.getElementById('detReqTitle'),
+    detReqLink: document.getElementById('detReqLink'),
+    detReqLang: document.getElementById('detReqLang'),
+    detReqStatus: document.getElementById('detReqStatus'),
+    detReqNotes: document.getElementById('detReqNotes'),
+    agentTipText: document.getElementById('agentTipText'),
     inlineTextEditor: document.getElementById('inlineTextEditor'),
     inlineEditorTitle: document.getElementById('inlineEditorTitle'),
     inpInlineText: document.getElementById('inpInlineText'),
@@ -358,6 +373,7 @@
           const { doc, updatedCount } = applyVlmPatch(state.hydratedIrDoc, calibrated);
           state.hydratedIrDoc = doc;
           recomputeAndRender();
+          saveDraft();
           const st2 = validateIR2(state.irDoc).stats;
           setStatus(`IR2 v2.2 构建完成（来源：${platform}）：已自动识别 ${updatedCount}/${crops.length} 处转曲文案并精确拟合字号/字重，${st2.gridNodes} Grid、${st2.assetCount} 资产、${st2.tokenCount} Tokens。`);
         }
@@ -392,6 +408,7 @@
 
     renderOverlay(raw, state.l1Scene.flatNodes);
     recomputeAndRender();
+    saveDraft();
 
     const s = validateIR2(state.irDoc).stats;
     setStatus(`IR2 v2.2 构建完成（来源：${platform}）：${s.gridNodes} Grid、${s.assetCount} 资产、${s.tokenCount} Tokens、${s.stateCount} 交互态。`);
@@ -630,10 +647,10 @@
       els.workspaceGrid.classList.toggle('right-collapsed', collapsed);
     }
   }
-  document.getElementById('btnCollapseLeft').onclick = () => setPanelCollapsed('left', true);
-  document.getElementById('btnExpandLeft').onclick = () => setPanelCollapsed('left', false);
-  document.getElementById('btnCollapseRight').onclick = () => setPanelCollapsed('right', true);
-  document.getElementById('btnExpandRight').onclick = () => setPanelCollapsed('right', false);
+  document.getElementById('btnCollapseLeft').onclick = () => { setPanelCollapsed('left', true); saveDraft(); };
+  document.getElementById('btnExpandLeft').onclick = () => { setPanelCollapsed('left', false); saveDraft(); };
+  document.getElementById('btnCollapseRight').onclick = () => { setPanelCollapsed('right', true); saveDraft(); };
+  document.getElementById('btnExpandRight').onclick = () => { setPanelCollapsed('right', false); saveDraft(); };
 
   // --- 2. Direct Inline Text & FontSize Editing on Rendered Stage ---
   function findNodeById(root, id) {
@@ -736,18 +753,112 @@
 
     walkAndUpdate(state.hydratedIrDoc.root);
     recomputeAndRender();
+    saveDraft();
     closeInlineEditor();
     setStatus(`已保存文本修改（共更新 ${updated} 处），已同步生效到所有预览、代码输出与导出包。`);
   };
 
-  // --- 3. Requirement Bundle Assembly & MCP Push ---
-  function getMcpApiBase() {
+  // --- 3. Two-Page Navigation, Draft Persistence, Reset & Requirement Tree ---
+  const DRAFT_KEY = 'ui-forge:draft-v1';
+
+  function getApiBase() {
     return (typeof window !== 'undefined' && window.location?.protocol === 'file:')
       ? 'http://127.0.0.1:4173'
       : '';
   }
 
-  async function buildCurrentBundleItem() {
+  function saveDraft() {
+    try {
+      const payload = {
+        rawSvg: state.rawSvg || els.svgInput.value || '',
+        hydratedIrDoc: state.hydratedIrDoc || null,
+        itemName: els.inpItemName.value || '',
+        itemNotes: els.inpItemNotes.value || '',
+        targetBundleId: els.selTargetBundle.value || '__new__',
+        newReqTitle: els.inpNewReqTitle.value || '',
+        newReqLink: els.inpNewReqLink.value || '',
+        exportLang: els.selExportLang.value || 'html',
+        activeEditingBundleId: state.activeEditingBundleId,
+        activeEditingItemId: state.activeEditingItemId,
+        leftCollapsed: els.panelLeft.classList.contains('collapsed'),
+        rightCollapsed: els.panelRight.classList.contains('collapsed')
+      };
+      localStorage.setItem(DRAFT_KEY, JSON.stringify(payload));
+    } catch (_) { }
+  }
+
+  function clearDraft() {
+    try { localStorage.removeItem(DRAFT_KEY); } catch (_) { }
+  }
+
+  function switchPage(pageName) {
+    state.activePage = pageName;
+    document.querySelectorAll('.page-tab').forEach(b => {
+      b.classList.toggle('active', b.dataset.page === pageName);
+    });
+    const isWorkbench = pageName === 'workbench';
+    els.pageWorkbench.classList.toggle('hidden', !isWorkbench);
+    els.workbenchHeaderControls.classList.toggle('hidden', !isWorkbench);
+    if (!isWorkbench) els.advancedBar.classList.add('hidden');
+    els.pageRequirements.classList.toggle('hidden', isWorkbench);
+    if (!isWorkbench) {
+      refreshRequirementsList();
+    }
+  }
+
+  document.querySelectorAll('.page-tab').forEach(btn => {
+    btn.onclick = () => switchPage(btn.dataset.page);
+  });
+
+  document.getElementById('mcpEndpointBadge').onclick = () => {
+    navigator.clipboard?.writeText('http://127.0.0.1:4173/sse')
+      .then(() => setStatus('已复制 MCP SSE 地址：http://127.0.0.1:4173/sse'));
+  };
+
+  function toggleNewReqInputs() {
+    const isNew = els.selTargetBundle.value === '__new__';
+    els.inpNewReqTitle.classList.toggle('hidden', !isNew);
+    els.inpNewReqLink.classList.toggle('hidden', !isNew);
+  }
+  els.selTargetBundle.onchange = () => {
+    toggleNewReqInputs();
+    saveDraft();
+  };
+
+  [els.inpItemName, els.inpItemNotes, els.inpNewReqTitle, els.inpNewReqLink, els.selExportLang].forEach(el => {
+    if (el) el.addEventListener('input', saveDraft);
+  });
+  els.svgInput.addEventListener('input', saveDraft);
+
+  document.getElementById('btnResetWorkspace').onclick = () => {
+    state.rawSvg = '';
+    state.l1Scene = null;
+    state.hydratedIrDoc = null;
+    state.irDoc = null;
+    state.activeStates = {};
+    state.activeEditingBundleId = null;
+    state.activeEditingItemId = null;
+    els.svgInput.value = '';
+    els.jsonOutput.value = '';
+    els.inpItemName.value = '';
+    els.inpItemNotes.value = '';
+    els.inpNewReqTitle.value = '';
+    els.inpNewReqLink.value = '';
+    els.stageOriginal.innerHTML = '';
+    els.stagePreview.innerHTML = '';
+    els.stageCompareLeft.innerHTML = '';
+    els.stageCompareRight.innerHTML = '';
+    els.curtainBaseSvg.innerHTML = '';
+    els.curtainTopHtml.innerHTML = '';
+    els.report.textContent = '工作区已重置。已保存的需求与组件均安全保留在「需求集合」中。';
+    els.badgeScore.className = 'badge';
+    els.badgeScore.textContent = '未运行';
+    closeInlineEditor();
+    clearDraft();
+    setStatus('已重置当前临时画布，所有已保存的需求与组件均不受影响。');
+  };
+
+  async function buildCurrentItemPayload() {
     const langChoice = els.selExportLang ? els.selExportLang.value : 'html';
     const emitOpts = currentEmitOptions(state.irDoc);
     const cleanDataUrl = await exportPng(state.rawSvg, state.l1Scene.flatNodes, state.l1Scene.viewport, {
@@ -762,13 +873,13 @@
         svgAssets.push({ id: assetId, content: asset.content });
       }
     }
-    const defaultName = `UI组件_${state.bundleItems.length + 1}`;
     return {
-      id: `ui_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-      name: (els.inpItemName.value || '').trim() || defaultName,
+      id: state.activeEditingItemId || `ui_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      name: (els.inpItemName.value || '').trim() || `UI组件_${new Date().toLocaleTimeString()}`,
       notes: (els.inpItemNotes.value || '').trim(),
       targetLang: langChoice,
       viewport: state.irDoc.meta?.viewport || state.l1Scene.viewport,
+      rawSvg: state.rawSvg,
       irJson: state.irDoc,
       blueprintJson: emitCompactBlueprint(state.irDoc),
       handoffMd: emitAgentHandoff(state.irDoc, emitOpts),
@@ -778,145 +889,301 @@
     };
   }
 
-  function renderBundleItems() {
-    els.lblBundleCount.textContent = String(state.bundleItems.length);
-    if (state.bundleItems.length === 0) {
-      els.bundleItemList.textContent = '尚未加入组件。加工好 SVG 并填写名称/备注后点击「+ 加入需求包」。';
+  function syncBundleDropdown() {
+    const prev = els.selTargetBundle.value;
+    const opts = ['<option value="__new__">+ 新建需求</option>'];
+    for (const b of state.mcpBundles) {
+      opts.push(`<option value="${b.id}">[${b.shortId}] ${b.title} (${b.items?.length || 0}项)</option>`);
+    }
+    els.selTargetBundle.innerHTML = opts.join('');
+    if (prev && state.mcpBundles.some(b => b.id === prev)) {
+      els.selTargetBundle.value = prev;
+    } else if (state.activeEditingBundleId && state.mcpBundles.some(b => b.id === state.activeEditingBundleId)) {
+      els.selTargetBundle.value = state.activeEditingBundleId;
+    } else {
+      els.selTargetBundle.value = '__new__';
+    }
+    toggleNewReqInputs();
+  }
+
+  function renderRequirementDetail(bundle) {
+    if (!bundle) {
+      els.lblDetailShortId.textContent = '未选择需求';
+      els.reqDetailEmpty.classList.remove('hidden');
+      els.reqDetailForm.classList.add('hidden');
       return;
     }
-    els.bundleItemList.innerHTML = state.bundleItems.map((it, idx) => (
-      `<div class="bundle-row">` +
-        `<div><strong>${idx + 1}. ${it.name}</strong> <span style="color:#57606a;">(${it.targetLang})</span>` +
-        (it.notes ? `<div style="color:#57606a;">备注：${it.notes}</div>` : '') +
-        `</div>` +
-        `<button class="mini" data-remove-bundle-item="${idx}">移除</button>` +
-      `</div>`
-    )).join('');
+    state.selectedReqId = bundle.id;
+    els.lblDetailShortId.textContent = bundle.shortId || bundle.id;
+    els.reqDetailEmpty.classList.add('hidden');
+    els.reqDetailForm.classList.remove('hidden');
+    els.detReqTitle.value = bundle.title || '';
+    els.detReqLink.value = bundle.reqLink || '';
+    els.detReqLang.value = bundle.targetLang || 'html';
+    els.detReqStatus.value = bundle.status || 'pending';
+    els.detReqNotes.value = bundle.notes || '';
+    els.agentTipText.innerHTML = `在 Antigravity / Claude / Codex 中直接说：“请通过 <code>ui-forge</code> 读取并实现需求 <code>${bundle.shortId}</code>”（无需复制任何代码或文案）。`;
+  }
 
-    els.bundleItemList.querySelectorAll('[data-remove-bundle-item]').forEach(btn => {
-      btn.onclick = () => {
-        const idx = Number(btn.getAttribute('data-remove-bundle-item'));
-        state.bundleItems.splice(idx, 1);
-        renderBundleItems();
+  function renderRequirementsTree() {
+    const filter = els.selReqFilterStatus.value || 'all';
+    const list = filter === 'all' ? state.mcpBundles : state.mcpBundles.filter(b => b.status === filter);
+    els.lblSavedReqCount.textContent = String(state.mcpBundles.length);
+
+    if (list.length === 0) {
+      els.reqTreeList.innerHTML = '<div style="padding:18px;color:#57606a;text-align:center;">暂无已保存的需求。可在「SVG 加工台」保存组件，或点击「+ 新建需求」。</div>';
+      return;
+    }
+
+    const statusLabel = { pending: '⏳ 待实现', in_progress: '🚧 进行中', completed: '✅ 已完成' };
+    els.reqTreeList.innerHTML = list.map(b => {
+      const expanded = state.expandedBundleIds.has(b.id);
+      const selected = state.selectedReqId === b.id;
+      const childrenHtml = (b.items || []).length === 0
+        ? '<div style="color:#57606a;font-size:11.5px;padding:4px 0;">（暂无子组件，可在工作台选择此需求后保存）</div>'
+        : (b.items || []).map((it, idx) => (
+            `<div class="req-tree-child">` +
+              `<div>` +
+                `<strong>${idx + 1}. ${it.name}</strong>` +
+                `<span style="color:#57606a;margin-left:6px;">(${it.targetLang || b.targetLang}${it.viewport ? ` · ${Math.round(it.viewport.width)}×${Math.round(it.viewport.height)}` : ''})</span>` +
+                (it.notes ? `<div style="color:#57606a;font-size:11px;">备注：${it.notes}</div>` : '') +
+              `</div>` +
+              `<div style="display:flex;gap:4px;">` +
+                `<button class="mini" data-load-item="${b.id}::${it.id}">在工作台打开</button>` +
+                `<button class="mini" data-remove-item="${b.id}::${it.id}" style="color:#cf222e;">移除</button>` +
+              `</div>` +
+            `</div>`
+          )).join('');
+
+      return (
+        `<div class="req-tree-node ${selected ? 'selected' : ''}" data-bundle-id="${b.id}">` +
+          `<div class="req-tree-parent" data-toggle-bundle="${b.id}">` +
+            `<div class="req-tree-title-row">` +
+              `<span>${expanded ? '▾' : '▸'}</span>` +
+              `<span class="short-id-pill" data-copy-shortid="${b.shortId}" title="点击复制需求ID">${b.shortId}</span>` +
+              `<strong>${b.title}</strong>` +
+              `<span class="badge">${statusLabel[b.status] || b.status}</span>` +
+              `<span style="color:#57606a;font-size:11.5px;">${b.items?.length || 0} 个组件 · ${b.targetLang}</span>` +
+            `</div>` +
+            `<span style="font-size:11px;color:#57606a;">${b.reqLink ? '🔗 已关联需求' : ''}</span>` +
+          `</div>` +
+          `<div class="req-tree-children ${expanded ? '' : 'hidden'}">${childrenHtml}</div>` +
+        `</div>`
+      );
+    }).join('');
+
+    els.reqTreeList.querySelectorAll('[data-copy-shortid]').forEach(pill => {
+      pill.onclick = (e) => {
+        e.stopPropagation();
+        const sid = pill.getAttribute('data-copy-shortid');
+        navigator.clipboard?.writeText(sid).then(() => setStatus(`已复制需求 ID：${sid}`));
+      };
+    });
+
+    els.reqTreeList.querySelectorAll('[data-toggle-bundle]').forEach(row => {
+      row.onclick = () => {
+        const id = row.getAttribute('data-toggle-bundle');
+        if (state.expandedBundleIds.has(id)) state.expandedBundleIds.delete(id);
+        else state.expandedBundleIds.add(id);
+        const found = state.mcpBundles.find(b => b.id === id);
+        renderRequirementDetail(found);
+        renderRequirementsTree();
+      };
+    });
+
+    els.reqTreeList.querySelectorAll('[data-load-item]').forEach(btn => {
+      btn.onclick = async (e) => {
+        e.stopPropagation();
+        const [bundleId, itemId] = btn.getAttribute('data-load-item').split('::');
+        try {
+          const resp = await fetch(`${getApiBase()}/api/mcp/bundles/item-load?bundleId=${encodeURIComponent(bundleId)}&itemId=${encodeURIComponent(itemId)}`);
+          const data = await resp.json();
+          if (!resp.ok || !data.ok) throw new Error(data.error || `HTTP ${resp.status}`);
+          state.activeEditingBundleId = bundleId;
+          state.activeEditingItemId = itemId;
+          els.inpItemName.value = data.item.name || '';
+          els.inpItemNotes.value = data.item.notes || '';
+          if (data.item.targetLang) els.selExportLang.value = data.item.targetLang;
+          if (data.rawSvg) {
+            state.rawSvg = data.rawSvg;
+            els.svgInput.value = data.rawSvg;
+            els.sandbox.innerHTML = data.rawSvg;
+            const svgEl = els.sandbox.querySelector('svg');
+            if (svgEl) state.l1Scene = extractL1Scene(svgEl);
+          }
+          if (data.irDoc) {
+            state.hydratedIrDoc = data.irDoc;
+            recomputeAndRender();
+          } else if (data.rawSvg) {
+            runPipeline();
+          }
+          syncBundleDropdown();
+          saveDraft();
+          switchPage('workbench');
+          setStatus(`已载入组件「${data.item.name}」到工作台，修改后点击「💾 保存到需求」即可更新。`);
+        } catch (err) {
+          setStatus(`载入组件失败：${err.message}`);
+        }
+      };
+    });
+
+    els.reqTreeList.querySelectorAll('[data-remove-item]').forEach(btn => {
+      btn.onclick = async (e) => {
+        e.stopPropagation();
+        const [bundleId, itemId] = btn.getAttribute('data-remove-item').split('::');
+        await fetch(`${getApiBase()}/api/mcp/bundles/item?bundleId=${encodeURIComponent(bundleId)}&itemId=${encodeURIComponent(itemId)}`, { method: 'DELETE' });
+        await refreshRequirementsList();
       };
     });
   }
 
-  async function refreshMcpPool() {
+  async function refreshRequirementsList() {
     try {
-      const resp = await fetch(`${getMcpApiBase()}/api/mcp/bundles`);
+      const resp = await fetch(`${getApiBase()}/api/mcp/bundles`);
       if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
       const data = await resp.json();
       state.mcpBundles = Array.isArray(data.bundles) ? data.bundles : [];
-      if (state.mcpBundles.length === 0) {
-        els.mcpPoolList.textContent = 'MCP 需求池为空。推送后可直接让 Agent 读取。';
-        return;
+      els.lblSavedReqCount.textContent = String(state.mcpBundles.length);
+      syncBundleDropdown();
+      renderRequirementsTree();
+      if (state.selectedReqId) {
+        const cur = state.mcpBundles.find(b => b.id === state.selectedReqId);
+        renderRequirementDetail(cur || null);
       }
-      els.mcpPoolList.innerHTML = state.mcpBundles.map((b, idx) => (
-        `<div class="bundle-row">` +
-          `<div><strong>#${idx + 1} [${b.shortId}] ${b.title}</strong> <span style="color:#57606a;">(${b.status} · ${b.items?.length || 0}组件)</span>` +
-          (b.reqLink ? `<div style="color:#0969da;">关联: ${b.reqLink}</div>` : '') +
-          `</div>` +
-          `<button class="mini" data-del-mcp-bundle="${b.id}">删除</button>` +
-        `</div>`
-      )).join('');
-
-      els.mcpPoolList.querySelectorAll('[data-del-mcp-bundle]').forEach(btn => {
-        btn.onclick = async () => {
-          const id = btn.getAttribute('data-del-mcp-bundle');
-          await fetch(`${getMcpApiBase()}/api/mcp/bundles?id=${encodeURIComponent(id)}`, { method: 'DELETE' });
-          refreshMcpPool();
-        };
-      });
-    } catch (err) {
-      els.mcpPoolList.textContent = `无法连接本地服务（请使用 npm run dev 启动）：${err.message}`;
+    } catch (_) {
+      // Service offline
     }
   }
 
-  async function pushBundleToMcp(payload) {
-    const resp = await fetch(`${getMcpApiBase()}/api/mcp/bundles`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload)
-    });
-    const data = await resp.json();
-    if (!resp.ok || !data.ok) throw new Error(data.error || `HTTP ${resp.status}`);
-    return data.bundle;
-  }
-
-  document.getElementById('btnToggleBundleBar').onclick = () => {
-    const willShow = els.bundleBar.classList.contains('hidden');
-    els.bundleBar.classList.toggle('hidden');
-    if (willShow) refreshMcpPool();
-  };
-  document.getElementById('btnCloseBundleBar').onclick = () => els.bundleBar.classList.add('hidden');
-  document.getElementById('btnRefreshMcpPool').onclick = refreshMcpPool;
-  document.getElementById('btnClearBundle').onclick = () => {
-    state.bundleItems = [];
-    renderBundleItems();
-  };
-
-  document.getElementById('btnAddToBundle').onclick = async () => {
+  document.getElementById('btnSaveToRequirement').onclick = async () => {
     if (!state.irDoc || !state.l1Scene) {
-      setStatus('请先解析 SVG 生成 IR2，再加入需求包。');
+      setStatus('请先解析 SVG 生成 IR2，再保存到需求。');
       return;
     }
     try {
-      const item = await buildCurrentBundleItem();
-      state.bundleItems.push(item);
-      renderBundleItems();
-      els.bundleBar.classList.remove('hidden');
-      setStatus(`已将「${item.name}」加入当前需求包（共 ${state.bundleItems.length} 个组件）。`);
-    } catch (err) {
-      setStatus(`加入需求包失败：${err.message}`);
-    }
-  };
-
-  document.getElementById('btnPushMcp').onclick = async () => {
-    if (state.bundleItems.length === 0) {
-      setStatus('当前需求包为空，请先点击「+ 加入需求包」。');
-      return;
-    }
-    try {
-      const langChoice = els.selExportLang ? els.selExportLang.value : 'html';
-      const title = (els.inpReqTitle.value || '').trim() || `UI需求_${new Date().toLocaleTimeString()}`;
-      const saved = await pushBundleToMcp({
-        title,
-        reqLink: (els.inpReqLink.value || '').trim(),
-        notes: (els.inpReqNotes.value || '').trim(),
-        targetLang: langChoice,
-        items: state.bundleItems
+      const item = await buildCurrentItemPayload();
+      const targetVal = els.selTargetBundle.value;
+      const bundleId = targetVal === '__new__' ? null : targetVal;
+      const resp = await fetch(`${getApiBase()}/api/mcp/bundles/item`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          bundleId,
+          item,
+          newBundleMeta: {
+            title: (els.inpNewReqTitle.value || '').trim() || item.name,
+            reqLink: (els.inpNewReqLink.value || '').trim(),
+            targetLang: item.targetLang
+          }
+        })
       });
-      state.bundleItems = [];
-      renderBundleItems();
-      await refreshMcpPool();
-      setStatus(`🚀 已推送需求包「${saved.title}」(${saved.shortId}) 到 MCP 需求池！可直接让 Agent 读取实现，无需复制文案。`);
+      const data = await resp.json();
+      if (!resp.ok || !data.ok) throw new Error(data.error || `HTTP ${resp.status}`);
+      state.activeEditingBundleId = data.bundle.id;
+      state.activeEditingItemId = item.id;
+      state.expandedBundleIds.add(data.bundle.id);
+      await refreshRequirementsList();
+      els.selTargetBundle.value = data.bundle.id;
+      toggleNewReqInputs();
+      saveDraft();
+      setStatus(`💾 已保存「${item.name}」到需求 [${data.bundle.shortId}] ${data.bundle.title}，Agent 可直接调用！`);
     } catch (err) {
-      setStatus(`推送 MCP 失败（请确认已运行 npm run dev）：${err.message}`);
+      setStatus(`保存失败（请确认已启动 npm run dev）：${err.message}`);
     }
   };
 
-  document.getElementById('btnQuickPushMcp').onclick = async () => {
-    if (!state.irDoc || !state.l1Scene) {
-      setStatus('请先解析 SVG 生成 IR2，再推送到 MCP。');
-      return;
-    }
+  document.getElementById('btnCreateEmptyReq').onclick = async () => {
     try {
-      const item = await buildCurrentBundleItem();
-      const saved = await pushBundleToMcp({
-        title: (els.inpReqTitle.value || '').trim() || item.name,
-        reqLink: (els.inpReqLink.value || '').trim(),
-        notes: (els.inpReqNotes.value || '').trim() || item.notes,
-        targetLang: item.targetLang,
-        items: [item]
+      const resp = await fetch(`${getApiBase()}/api/mcp/bundles`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          title: `新需求_${new Date().toLocaleTimeString()}`,
+          targetLang: els.selExportLang.value || 'html',
+          items: []
+        })
       });
-      els.bundleBar.classList.remove('hidden');
-      await refreshMcpPool();
-      setStatus(`⚡ 已将「${item.name}」直接推送到 MCP (${saved.shortId})！`);
+      const data = await resp.json();
+      if (data.ok && data.bundle) {
+        state.expandedBundleIds.add(data.bundle.id);
+        state.selectedReqId = data.bundle.id;
+        await refreshRequirementsList();
+      }
     } catch (err) {
-      setStatus(`推送 MCP 失败（请确认已运行 npm run dev）：${err.message}`);
+      setStatus(`新建需求失败：${err.message}`);
     }
   };
 
-  // Keep workbench empty by default; user can load sample fixtures or paste SVG manually
+  document.getElementById('btnRefreshReqTree').onclick = refreshRequirementsList;
+  els.selReqFilterStatus.onchange = renderRequirementsTree;
+
+  document.getElementById('btnSaveReqMeta').onclick = async () => {
+    if (!state.selectedReqId) return;
+    try {
+      const resp = await fetch(`${getApiBase()}/api/mcp/bundles/meta`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          bundleId: state.selectedReqId,
+          title: els.detReqTitle.value,
+          reqLink: els.detReqLink.value,
+          targetLang: els.detReqLang.value,
+          status: els.detReqStatus.value,
+          notes: els.detReqNotes.value
+        })
+      });
+      const data = await resp.json();
+      if (data.ok) {
+        await refreshRequirementsList();
+        setStatus(`已更新需求 [${data.bundle.shortId}] 信息。`);
+      }
+    } catch (err) {
+      setStatus(`保存需求信息失败：${err.message}`);
+    }
+  };
+
+  document.getElementById('btnDeleteReq').onclick = async () => {
+    if (!state.selectedReqId) return;
+    await fetch(`${getApiBase()}/api/mcp/bundles?id=${encodeURIComponent(state.selectedReqId)}`, { method: 'DELETE' });
+    state.selectedReqId = null;
+    renderRequirementDetail(null);
+    await refreshRequirementsList();
+  };
+
+  // Restore draft & saved requirements on startup
+  (async function initPersistence() {
+    await refreshRequirementsList();
+    try {
+      const rawDraft = localStorage.getItem(DRAFT_KEY);
+      if (!rawDraft) return;
+      const draft = JSON.parse(rawDraft);
+      if (draft.leftCollapsed) setPanelCollapsed('left', true);
+      if (draft.rightCollapsed) setPanelCollapsed('right', true);
+      if (draft.exportLang && els.selExportLang) els.selExportLang.value = draft.exportLang;
+      if (draft.itemName) els.inpItemName.value = draft.itemName;
+      if (draft.itemNotes) els.inpItemNotes.value = draft.itemNotes;
+      if (draft.newReqTitle) els.inpNewReqTitle.value = draft.newReqTitle;
+      if (draft.newReqLink) els.inpNewReqLink.value = draft.newReqLink;
+      if (draft.targetBundleId && state.mcpBundles.some(b => b.id === draft.targetBundleId)) {
+        els.selTargetBundle.value = draft.targetBundleId;
+        toggleNewReqInputs();
+      }
+      state.activeEditingBundleId = draft.activeEditingBundleId || null;
+      state.activeEditingItemId = draft.activeEditingItemId || null;
+      if (draft.rawSvg) {
+        state.rawSvg = draft.rawSvg;
+        els.svgInput.value = draft.rawSvg;
+        els.sandbox.innerHTML = draft.rawSvg;
+        const svgEl = els.sandbox.querySelector('svg');
+        if (svgEl) state.l1Scene = extractL1Scene(svgEl);
+      }
+      if (draft.hydratedIrDoc) {
+        state.hydratedIrDoc = draft.hydratedIrDoc;
+        recomputeAndRender();
+        setStatus('已自动恢复上次未重置的工作区草稿。');
+      } else if (draft.rawSvg) {
+        runPipeline();
+      }
+    } catch (_) { }
+  })();
 })(window.IR2);

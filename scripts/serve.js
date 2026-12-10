@@ -1,8 +1,10 @@
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
+const crypto = require('crypto');
 const { recognizeGlyphCrops } = require('../packages/ir2-core/local-ocr');
 const mcpStore = require('../packages/mcp-server/store');
+const { processJsonRpcRequest } = require('../packages/mcp-server/index');
 
 const ROOT = path.resolve(__dirname, '..');
 const PORT = parseInt(process.env.PORT || '4173', 10);
@@ -81,18 +83,93 @@ function injectLiveReloadScript(html) {
 
 function startServer(port = PORT) {
   const liveReloadClients = new Set();
+  const sseSessions = new Map();
   let watcher = null;
   let reloadTimer = null;
 
   const server = http.createServer(async (req, res) => {
-    const reqPath = (req.url || '/').split('?')[0];
+    const parsedUrl = new URL(req.url || '/', 'http://127.0.0.1');
+    const reqPath = parsedUrl.pathname;
 
     res.setHeader('Access-Control-Allow-Origin', '*');
-    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PATCH, DELETE, OPTIONS');
     res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
     if (req.method === 'OPTIONS') {
       res.writeHead(204);
       res.end();
+      return;
+    }
+
+    if (reqPath === '/health' && req.method === 'GET') {
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify({
+        status: 'ok',
+        service: 'ui-forge',
+        sseUrl: `http://127.0.0.1:${port}/sse`,
+        mcpUrl: `http://127.0.0.1:${port}/mcp`,
+        activeSseSessions: sseSessions.size
+      }));
+      return;
+    }
+
+    if (reqPath === '/sse' && req.method === 'GET') {
+      const sessionId = crypto.randomUUID ? crypto.randomUUID() : crypto.randomBytes(12).toString('hex');
+      res.writeHead(200, {
+        'Content-Type': 'text/event-stream; charset=utf-8',
+        'Cache-Control': 'no-cache, no-transform',
+        Connection: 'keep-alive',
+        'X-Accel-Buffering': 'no'
+      });
+      res.write(`event: endpoint\ndata: /message?sessionId=${sessionId}\n\n`);
+      const heartbeat = setInterval(() => {
+        if (!res.destroyed) res.write(': ping\n\n');
+      }, 15000);
+      sseSessions.set(sessionId, { res, heartbeat });
+      req.on('close', () => {
+        clearInterval(heartbeat);
+        sseSessions.delete(sessionId);
+      });
+      return;
+    }
+
+    if (reqPath === '/message' && req.method === 'POST') {
+      const sessionId = parsedUrl.searchParams.get('sessionId');
+      const session = sessionId ? sseSessions.get(sessionId) : Array.from(sseSessions.values())[0];
+      if (!session || session.res.destroyed) {
+        res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ error: 'No active SSE session found' }));
+        return;
+      }
+      try {
+        const rpcReq = await readJsonBody(req);
+        const rpcResp = processJsonRpcRequest(rpcReq);
+        if (rpcResp) {
+          session.res.write(`event: message\ndata: ${JSON.stringify(rpcResp)}\n\n`);
+        }
+        res.writeHead(202, { 'Content-Type': 'text/plain; charset=utf-8' });
+        res.end('Accepted');
+      } catch (err) {
+        res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ error: err.message }));
+      }
+      return;
+    }
+
+    if (reqPath === '/mcp' && req.method === 'POST') {
+      try {
+        const rpcReq = await readJsonBody(req);
+        const rpcResp = processJsonRpcRequest(rpcReq);
+        if (!rpcResp) {
+          res.writeHead(202);
+          res.end();
+          return;
+        }
+        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify(rpcResp));
+      } catch (err) {
+        res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ jsonrpc: '2.0', id: null, error: { code: -32700, message: err.message } }));
+      }
       return;
     }
 
@@ -125,7 +202,7 @@ function startServer(port = PORT) {
     if (reqPath === '/api/mcp/bundles') {
       try {
         if (req.method === 'GET') {
-          const status = url.searchParams.get('status') || 'all';
+          const status = parsedUrl.searchParams.get('status') || 'all';
           const bundles = mcpStore.listBundles({ status });
           res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
           res.end(JSON.stringify({ bundles }));
@@ -139,7 +216,7 @@ function startServer(port = PORT) {
           return;
         }
         if (req.method === 'DELETE') {
-          const id = url.searchParams.get('id');
+          const id = parsedUrl.searchParams.get('id');
           const deleted = id ? mcpStore.deleteBundle(id) : false;
           res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
           res.end(JSON.stringify({ ok: deleted }));
@@ -150,6 +227,57 @@ function startServer(port = PORT) {
         res.end(JSON.stringify({ ok: false, error: err.message }));
         return;
       }
+    }
+
+    if (reqPath === '/api/mcp/bundles/item') {
+      try {
+        if (req.method === 'POST') {
+          const body = await readJsonBody(req, 48 * 1024 * 1024);
+          const bundle = mcpStore.saveItemToBundle(body.bundleId, body.item, body.newBundleMeta || {});
+          res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+          res.end(JSON.stringify({ ok: true, bundle }));
+          return;
+        }
+        if (req.method === 'DELETE') {
+          const bundleId = parsedUrl.searchParams.get('bundleId');
+          const itemId = parsedUrl.searchParams.get('itemId');
+          const bundle = bundleId && itemId ? mcpStore.removeItemFromBundle(bundleId, itemId) : null;
+          res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+          res.end(JSON.stringify({ ok: Boolean(bundle), bundle }));
+          return;
+        }
+      } catch (err) {
+        res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ ok: false, error: err.message }));
+        return;
+      }
+    }
+
+    if (reqPath === '/api/mcp/bundles/meta' && (req.method === 'POST' || req.method === 'PATCH')) {
+      try {
+        const body = await readJsonBody(req);
+        const bundle = mcpStore.updateBundleMeta(body.bundleId, body);
+        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ ok: Boolean(bundle), bundle }));
+      } catch (err) {
+        res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ ok: false, error: err.message }));
+      }
+      return;
+    }
+
+    if (reqPath === '/api/mcp/bundles/item-load' && req.method === 'GET') {
+      const bundleId = parsedUrl.searchParams.get('bundleId');
+      const itemId = parsedUrl.searchParams.get('itemId');
+      const loaded = bundleId && itemId ? mcpStore.readItemPayload(bundleId, itemId) : null;
+      if (!loaded) {
+        res.writeHead(404, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ ok: false, error: 'Item not found' }));
+        return;
+      }
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify({ ok: true, ...loaded }));
+      return;
     }
 
     const rel = reqPath === '/' ? '/index.html' : reqPath;
@@ -183,6 +311,11 @@ function startServer(port = PORT) {
     if (watcher) watcher.close();
     for (const client of liveReloadClients) client.end();
     liveReloadClients.clear();
+    for (const sess of sseSessions.values()) {
+      clearInterval(sess.heartbeat);
+      try { sess.res.end(); } catch (_) { }
+    }
+    sseSessions.clear();
   });
 
   return new Promise((resolve) => {

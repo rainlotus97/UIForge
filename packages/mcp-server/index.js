@@ -3,7 +3,7 @@ const fs = require('fs');
 const store = require('./store');
 
 const SERVER_INFO = {
-  name: 'ir2-workbench-mcp',
+  name: 'ui-forge',
   version: '1.0.0'
 };
 
@@ -236,15 +236,15 @@ function sendJson(obj) {
   process.stdout.write(JSON.stringify(obj) + '\n');
 }
 
-function handleMessage(msg) {
-  if (!msg || typeof msg !== 'object') return;
+function processJsonRpcRequest(msg) {
+  if (!msg || typeof msg !== 'object') return null;
   const { id, method, params } = msg;
 
   // Notifications (no id) require no response
-  if (id === undefined || id === null) return;
+  if (id === undefined || id === null) return null;
 
   if (method === 'initialize') {
-    sendJson({
+    return {
       jsonrpc: '2.0',
       id,
       result: {
@@ -252,42 +252,43 @@ function handleMessage(msg) {
         capabilities: { tools: {} },
         serverInfo: SERVER_INFO
       }
-    });
-    return;
+    };
   }
 
   if (method === 'ping') {
-    sendJson({ jsonrpc: '2.0', id, result: {} });
-    return;
+    return { jsonrpc: '2.0', id, result: {} };
   }
 
   if (method === 'tools/list') {
-    sendJson({ jsonrpc: '2.0', id, result: { tools: TOOLS } });
-    return;
+    return { jsonrpc: '2.0', id, result: { tools: TOOLS } };
   }
 
   if (method === 'tools/call') {
     try {
       const result = handleToolCall(params?.name, params?.arguments || {});
-      sendJson({ jsonrpc: '2.0', id, result });
+      return { jsonrpc: '2.0', id, result };
     } catch (err) {
-      sendJson({
+      return {
         jsonrpc: '2.0',
         id,
         result: {
           isError: true,
           content: [{ type: 'text', text: `Tool execution error: ${err.message}` }]
         }
-      });
+      };
     }
-    return;
   }
 
-  sendJson({
+  return {
     jsonrpc: '2.0',
     id,
     error: { code: -32601, message: `Method not found: ${method}` }
-  });
+  };
+}
+
+function handleMessage(msg) {
+  const resp = processJsonRpcRequest(msg);
+  if (resp) sendJson(resp);
 }
 
 if (require.main === module) {
@@ -329,4 +330,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { TOOLS, handleToolCall, handleMessage };
+module.exports = { TOOLS, handleToolCall, handleMessage, processJsonRpcRequest };
