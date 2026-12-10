@@ -1,5 +1,5 @@
 (function (ns) {
-  const { deepClone } = ns.Utils;
+  const { deepClone, namespaceSvgIds } = ns.Utils;
   const { extractL1Scene } = ns.L1Extractor;
   const { buildIR2Document } = ns.LayoutInfer;
   const { validateIR2 } = ns.Validator;
@@ -118,8 +118,28 @@
     els.status.textContent = msg;
   }
 
+  function mountOriginalSvg(container, rawSvg, prefix, viewport, extraHtml = '') {
+    if (!container) return;
+    if (!rawSvg) {
+      container.innerHTML = extraHtml;
+      return;
+    }
+    const scopedSvg = typeof namespaceSvgIds === 'function'
+      ? namespaceSvgIds(rawSvg, prefix)
+      : rawSvg;
+    container.innerHTML = scopedSvg + extraHtml;
+    const svgEl = container.querySelector('svg');
+    if (svgEl && viewport && viewport.width > 0 && viewport.height > 0) {
+      const wAttr = (svgEl.getAttribute('width') || '').trim();
+      const hAttr = (svgEl.getAttribute('height') || '').trim();
+      if (!wAttr || wAttr.endsWith('%')) svgEl.style.width = `${Math.round(viewport.width)}px`;
+      if (!hAttr || hAttr.endsWith('%')) svgEl.style.height = `${Math.round(viewport.height)}px`;
+      svgEl.style.display = 'block';
+    }
+  }
+
   function renderOverlay(rawSvg, flatNodes) {
-    els.stageOriginal.innerHTML = rawSvg + '<div class="overlay" id="overlayLayer"></div>';
+    mountOriginalSvg(els.stageOriginal, rawSvg, 'orig_ov_', state.l1Scene?.viewport, '<div class="overlay" id="overlayLayer"></div>');
     const overlay = document.getElementById('overlayLayer');
     const colors = { Text: '#ff4d4f', Vector: '#52c41a', Image: '#52c41a', Box: '#1677ff', Divider: '#faad14' };
 
@@ -319,11 +339,11 @@
       }
     };
 
-    els.stageCompareLeft.innerHTML = state.rawSvg;
+    mountOriginalSvg(els.stageCompareLeft, state.rawSvg, 'orig_cmp_', state.irDoc.meta?.viewport);
     renderIR2ToDOM(state.irDoc, els.stageCompareRight, opts);
     renderIR2ToDOM(state.irDoc, els.stagePreview, opts);
 
-    els.curtainBaseSvg.innerHTML = state.rawSvg;
+    mountOriginalSvg(els.curtainBaseSvg, state.rawSvg, 'orig_curt_', state.irDoc.meta?.viewport);
     renderIR2ToDOM(state.irDoc, els.curtainTopHtml, opts);
     updateCurtainStyle();
 
@@ -412,6 +432,7 @@
 
     const platform = raw.includes('master_svg') ? 'mastergo' : raw.includes('figma') ? 'figma' : 'svg';
     state.l1Scene = extractL1Scene(svgEl);
+    els.sandbox.innerHTML = '';
     state.hydratedIrDoc = buildIR2Document(state.l1Scene, { sourcePlatform: platform });
 
     renderOverlay(raw, state.l1Scene.flatNodes);
@@ -1032,9 +1053,11 @@
             els.sandbox.innerHTML = data.rawSvg;
             const svgEl = els.sandbox.querySelector('svg');
             if (svgEl) state.l1Scene = extractL1Scene(svgEl);
+            els.sandbox.innerHTML = '';
           }
           if (data.irDoc) {
             state.hydratedIrDoc = data.irDoc;
+            if (state.l1Scene) renderOverlay(state.rawSvg, state.l1Scene.flatNodes);
             recomputeAndRender();
           } else if (data.rawSvg) {
             runPipeline();
@@ -1209,9 +1232,11 @@
         els.sandbox.innerHTML = draft.rawSvg;
         const svgEl = els.sandbox.querySelector('svg');
         if (svgEl) state.l1Scene = extractL1Scene(svgEl);
+        els.sandbox.innerHTML = '';
       }
       if (draft.hydratedIrDoc) {
         state.hydratedIrDoc = draft.hydratedIrDoc;
+        if (state.l1Scene) renderOverlay(state.rawSvg, state.l1Scene.flatNodes);
         recomputeAndRender();
         setStatus('已自动恢复上次未重置的工作区草稿。');
       } else if (draft.rawSvg) {
