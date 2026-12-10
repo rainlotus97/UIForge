@@ -35,6 +35,7 @@
     activePage: 'workbench',
     activeEditingBundleId: null,
     activeEditingItemId: null,
+    loadedItemSvg: null,
     selectedReqId: null,
     expandedBundleIds: new Set(),
     mcpBundles: []
@@ -91,6 +92,8 @@
     selTargetBundle: document.getElementById('selTargetBundle'),
     inpNewReqTitle: document.getElementById('inpNewReqTitle'),
     inpNewReqLink: document.getElementById('inpNewReqLink'),
+    btnSaveToRequirement: document.getElementById('btnSaveToRequirement'),
+    btnSaveAsNewItem: document.getElementById('btnSaveAsNewItem'),
     lblSavedReqCount: document.getElementById('lblSavedReqCount'),
     reqTreeList: document.getElementById('reqTreeList'),
     selReqFilterStatus: document.getElementById('selReqFilterStatus'),
@@ -393,6 +396,11 @@
     }
 
     const runToken = ++state.parseToken;
+    if (state.activeEditingItemId && state.loadedItemSvg && raw !== state.loadedItemSvg) {
+      state.activeEditingItemId = null;
+      state.loadedItemSvg = null;
+      updateSaveButtonMode();
+    }
     state.rawSvg = raw;
     state.activeStates = {};
     els.sandbox.innerHTML = raw;
@@ -830,6 +838,16 @@
   });
   els.svgInput.addEventListener('input', saveDraft);
 
+  function updateSaveButtonMode() {
+    const isEditingExisting = Boolean(state.activeEditingItemId);
+    if (els.btnSaveToRequirement) {
+      els.btnSaveToRequirement.textContent = isEditingExisting ? '💾 更新当前组件' : '💾 保存到需求';
+    }
+    if (els.btnSaveAsNewItem) {
+      els.btnSaveAsNewItem.classList.toggle('hidden', !isEditingExisting);
+    }
+  }
+
   document.getElementById('btnResetWorkspace').onclick = () => {
     state.rawSvg = '';
     state.l1Scene = null;
@@ -838,6 +856,8 @@
     state.activeStates = {};
     state.activeEditingBundleId = null;
     state.activeEditingItemId = null;
+    state.loadedItemSvg = null;
+    updateSaveButtonMode();
     els.svgInput.value = '';
     els.jsonOutput.value = '';
     els.inpItemName.value = '';
@@ -858,7 +878,7 @@
     setStatus('已重置当前临时画布，所有已保存的需求与组件均不受影响。');
   };
 
-  async function buildCurrentItemPayload() {
+  async function buildCurrentItemPayload(forceNew = false) {
     const langChoice = els.selExportLang ? els.selExportLang.value : 'html';
     const emitOpts = currentEmitOptions(state.irDoc);
     const cleanDataUrl = await exportPng(state.rawSvg, state.l1Scene.flatNodes, state.l1Scene.viewport, {
@@ -874,7 +894,7 @@
       }
     }
     return {
-      id: state.activeEditingItemId || `ui_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      id: (!forceNew && state.activeEditingItemId) ? state.activeEditingItemId : `ui_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
       name: (els.inpItemName.value || '').trim() || `UI组件_${new Date().toLocaleTimeString()}`,
       notes: (els.inpItemNotes.value || '').trim(),
       targetLang: langChoice,
@@ -1001,6 +1021,8 @@
           if (!resp.ok || !data.ok) throw new Error(data.error || `HTTP ${resp.status}`);
           state.activeEditingBundleId = bundleId;
           state.activeEditingItemId = itemId;
+          state.loadedItemSvg = data.rawSvg || null;
+          updateSaveButtonMode();
           els.inpItemName.value = data.item.name || '';
           els.inpItemNotes.value = data.item.notes || '';
           if (data.item.targetLang) els.selExportLang.value = data.item.targetLang;
@@ -1055,15 +1077,16 @@
     }
   }
 
-  document.getElementById('btnSaveToRequirement').onclick = async () => {
+  async function saveCurrentItem(forceNew = false) {
     if (!state.irDoc || !state.l1Scene) {
       setStatus('请先解析 SVG 生成 IR2，再保存到需求。');
       return;
     }
     try {
-      const item = await buildCurrentItemPayload();
       const targetVal = els.selTargetBundle.value;
       const bundleId = targetVal === '__new__' ? null : targetVal;
+      const isDifferentBundle = bundleId && state.activeEditingBundleId && bundleId !== state.activeEditingBundleId;
+      const item = await buildCurrentItemPayload(forceNew || isDifferentBundle);
       const resp = await fetch(`${getApiBase()}/api/mcp/bundles/item`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -1079,18 +1102,27 @@
       });
       const data = await resp.json();
       if (!resp.ok || !data.ok) throw new Error(data.error || `HTTP ${resp.status}`);
+
+      // Keep activeEditingItemId null after saving a new item so subsequent SVGs append instead of overwriting!
+      if (forceNew || !state.activeEditingItemId || isDifferentBundle) {
+        state.activeEditingItemId = null;
+        state.loadedItemSvg = null;
+      }
       state.activeEditingBundleId = data.bundle.id;
-      state.activeEditingItemId = item.id;
       state.expandedBundleIds.add(data.bundle.id);
+      updateSaveButtonMode();
       await refreshRequirementsList();
       els.selTargetBundle.value = data.bundle.id;
       toggleNewReqInputs();
       saveDraft();
-      setStatus(`💾 已保存「${item.name}」到需求 [${data.bundle.shortId}] ${data.bundle.title}，Agent 可直接调用！`);
+      setStatus(`💾 已保存「${item.name}」到需求 [${data.bundle.shortId}] ${data.bundle.title}（当前共 ${data.bundle.items?.length || 1} 个组件）。`);
     } catch (err) {
       setStatus(`保存失败（请确认已启动 npm run dev）：${err.message}`);
     }
-  };
+  }
+
+  els.btnSaveToRequirement.onclick = () => saveCurrentItem(false);
+  els.btnSaveAsNewItem.onclick = () => saveCurrentItem(true);
 
   document.getElementById('btnCreateEmptyReq').onclick = async () => {
     try {
@@ -1170,6 +1202,7 @@
       }
       state.activeEditingBundleId = draft.activeEditingBundleId || null;
       state.activeEditingItemId = draft.activeEditingItemId || null;
+      updateSaveButtonMode();
       if (draft.rawSvg) {
         state.rawSvg = draft.rawSvg;
         els.svgInput.value = draft.rawSvg;
