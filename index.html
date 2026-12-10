@@ -3,59 +3,124 @@
 <head>
   <meta charset="UTF-8" />
   <link rel="icon" href="data:," />
-  <title>IR2 跨端 UI 节点树构建与闭环验证工作台 v2.2</title>
+  <title>IR2 跨端 UI 节点树构建与加工工作台 v2.2</title>
   <link rel="stylesheet" href="./styles.css" />
 </head>
 <body>
   <header class="header">
-    <h2>IR2 跨端 UI 节点树构建与闭环验证工作台 v2.2（SVG → IR2 → HTML / 鸿蒙 ArkUI → 自动化几何与状态验收）</h2>
-    <div class="toolbar">
-      <input type="file" id="fileInput" accept=".svg" />
-      <button class="primary" id="btnParse">1. 解析并构建 IR2</button>
-      <button id="btnCopyIr">复制当前输出</button>
-      <button id="btnDownloadIr">下载 ir2.json</button>
-      <button id="btnExportHandoff" title="导出完整交付包 ZIP（原图PNG + 标注PNG + AGENT_HANDOFF.md + 多端直出代码 + design-ir2.json）">导出交付包 (.zip)</button>
-      <span class="sep"></span>
-      <label class="ctrl-label">
-        适配模式：
-        <select id="selScaleMode">
-          <option value="proportional" selected>比例尺等比</option>
-          <option value="fluid">流体自适应</option>
-        </select>
-      </label>
-      <label class="ctrl-label">
-        文字策略：
-        <select id="selTextPolicy">
-          <option value="auto" selected>自动策略</option>
-          <option value="nowrap">单行不省略</option>
-          <option value="ellipsis">单行省略(...)</option>
-          <option value="wrap">允许换行</option>
-        </select>
-      </label>
-      <label class="ctrl-label">
-        屏宽缩放：<span id="lblScale">100%</span>
-        <input type="range" id="rngScale" min="80" max="130" value="100" step="5" />
-      </label>
-      <label class="ctrl-label">
-        抗压测试：
-        <select id="selStressMode">
-          <option value="normal">正常原文</option>
-          <option value="empty">空值缺省 (--)</option>
-          <option value="long">2.5x 超长文本</option>
-          <option value="unbroken">无空格长串</option>
-        </select>
-      </label>
-      <span class="sep"></span>
-      <button id="btnToggleAdvanced">高级工具 (OCR / KV) ▾</button>
+    <div class="header-top">
+      <h2>IR2 跨端 UI 加工工作台 v2.2</h2>
+      <div class="toolbar">
+        <input type="file" id="fileInput" accept=".svg" />
+        <button class="primary" id="btnParse">1. 解析并构建 IR2</button>
+        <span class="sep"></span>
+        <label class="ctrl-label">
+          导出语言：
+          <select id="selExportLang">
+            <option value="html" selected>HTML / CSS</option>
+            <option value="arkui">鸿蒙 ArkTS</option>
+            <option value="swiftui">iOS SwiftUI</option>
+            <option value="compose">Android Compose</option>
+            <option value="all">全部语言</option>
+          </select>
+        </label>
+        <button id="btnExportHandoff" title="导出所选目标语言的交付包 ZIP">导出交付包 (.zip)</button>
+        <button id="btnCopyIr">复制当前输出</button>
+        <button id="btnDownloadIr">下载 ir2.json</button>
+        <span class="sep"></span>
+        <button id="btnToggleBundleBar">需求组装与 MCP (<span id="lblBundleCount">0</span>) ▾</button>
+        <button id="btnToggleAdvanced">高级工具 ▾</button>
+      </div>
     </div>
+
+    <!-- 当前 SVG 命名/备注 & 一键加入需求栏 -->
+    <div class="item-meta-bar">
+      <label class="ctrl-label">
+        当前组件名称：
+        <input type="text" id="inpItemName" class="meta-input" placeholder="如：重启确认弹窗" />
+      </label>
+      <label class="ctrl-label meta-notes-wrap">
+        备注/交互说明：
+        <input type="text" id="inpItemNotes" class="meta-input meta-input-wide" placeholder="如：点击重启后弹出，确认返回登录页" />
+      </label>
+      <button class="primary" id="btnAddToBundle">+ 加入需求包</button>
+      <button id="btnQuickPushMcp" title="直接将当前单个组件推送到 MCP 需求池">⚡ 直接推送 MCP</button>
+    </div>
+
     <div id="stateBar" class="state-bar hidden"></div>
-    <div id="status" class="status">上传或粘贴 SVG 源码后点击「1. 解析并构建 IR2」。轮廓文字默认自动识别并支持无损矢量回退。</div>
+    <div id="status" class="status">上传或粘贴 SVG 源码后点击「1. 解析并构建 IR2」。中间渲染区可直接点击任意文字修改文案与字号。</div>
   </header>
 
-  <!-- 可选高级工具抽屉（VLM OCR 回填 & KV 拆分） -->
+  <!-- 需求组装与 MCP 推送抽屉 -->
+  <section id="bundleBar" class="bundle-bar hidden">
+    <div class="bundle-head">
+      <div class="bundle-fields">
+        <label class="ctrl-label">
+          需求名称：
+          <input type="text" id="inpReqTitle" class="meta-input" placeholder="如：系统重启与状态栏改版" />
+        </label>
+        <label class="ctrl-label meta-notes-wrap">
+          需求链接/ID：
+          <input type="text" id="inpReqLink" class="meta-input meta-input-wide" placeholder="可选：外部需求文档或需求 MCP 链接/ID，供 Agent 自动联动读取" />
+        </label>
+        <label class="ctrl-label meta-notes-wrap">
+          整体说明：
+          <input type="text" id="inpReqNotes" class="meta-input meta-input-wide" placeholder="可选：多组件之间的页面关系或整体拆解要求" />
+        </label>
+      </div>
+      <div class="bundle-actions">
+        <button class="primary" id="btnPushMcp">🚀 推送需求包到 MCP</button>
+        <button id="btnRefreshMcpPool">刷新 MCP 池</button>
+        <button id="btnClearBundle">清空当前组装</button>
+        <button id="btnCloseBundleBar">收起</button>
+      </div>
+    </div>
+    <div class="bundle-body">
+      <div class="bundle-col">
+        <div class="bundle-col-title">当前组装中的 UI 组件（可组合多个 SVG）</div>
+        <div id="bundleItemList" class="bundle-list">尚未加入组件。加工好 SVG 并填写名称/备注后点击「+ 加入需求包」。</div>
+      </div>
+      <div class="bundle-col">
+        <div class="bundle-col-title">本地 MCP 需求池（Agent 可直接通过 MCP 读取，无需复制文案）</div>
+        <div id="mcpPoolList" class="bundle-list">点击「刷新 MCP 池」或推送后查看。</div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 可折叠高级工具菜单栏（默认收起） -->
   <section id="advancedBar" class="hydrate-bar hidden">
     <div class="hydrate-head">
       <div class="hydrate-actions" style="flex-wrap:wrap;align-items:center;">
+        <label class="ctrl-label">
+          适配模式：
+          <select id="selScaleMode">
+            <option value="proportional" selected>比例尺等比</option>
+            <option value="fluid">流体自适应</option>
+          </select>
+        </label>
+        <label class="ctrl-label">
+          文字策略：
+          <select id="selTextPolicy">
+            <option value="auto" selected>自动策略</option>
+            <option value="nowrap">单行不省略</option>
+            <option value="ellipsis">单行省略(...)</option>
+            <option value="wrap">允许换行</option>
+          </select>
+        </label>
+        <label class="ctrl-label">
+          屏宽缩放：<span id="lblScale">100%</span>
+          <input type="range" id="rngScale" min="80" max="130" value="100" step="5" />
+        </label>
+        <label class="ctrl-label">
+          抗压测试：
+          <select id="selStressMode">
+            <option value="normal">正常原文</option>
+            <option value="empty">空值缺省 (--)</option>
+            <option value="long">2.5x 超长文本</option>
+            <option value="unbroken">无空格长串</option>
+          </select>
+        </label>
+        <span class="sep"></span>
         <label class="ctrl-label">
           KV 拆分模式：
           <select id="selKvMode">
@@ -78,23 +143,32 @@
     <textarea id="patchInput" rows="3" placeholder='可选 VLM 语义/文本回填 JSON，示例：{"T1": {"content": "友联6", "fontSize": 20, "role": "dynamic_value"}}'></textarea>
   </section>
 
-  <main class="workspace">
+  <main class="workspace" id="workspaceGrid">
     <!-- 左栏：SVG 输入与实时校验/几何漂移报告 -->
-    <section class="panel col-left">
-      <div class="panel-head">
-        <strong>输入 SVG 源码</strong>
-        <button class="mini" id="btnClear">清空</button>
+    <section class="panel col-left" id="panelLeft">
+      <div class="panel-collapse-strip hidden" id="stripLeft">
+        <button class="mini" id="btnExpandLeft" title="展开左侧源码栏">»</button>
+        <span class="strip-label">SVG 源码</span>
       </div>
-      <textarea id="svgInput" placeholder="在此粘贴 <svg>...</svg> 源码，或从上方选择内置样例..."></textarea>
+      <div class="panel-inner" id="innerLeft">
+        <div class="panel-head">
+          <strong>输入 SVG 源码</strong>
+          <div style="display:flex;gap:4px;">
+            <button class="mini" id="btnClear">清空</button>
+            <button class="mini" id="btnCollapseLeft" title="折叠左侧栏">«</button>
+          </div>
+        </div>
+        <textarea id="svgInput" placeholder="在此粘贴 <svg>...</svg> 源码，或从上方选择文件..."></textarea>
 
-      <div class="panel-head" style="margin-top: 4px;">
-        <strong>IR2 结构与几何对齐报告</strong>
-        <span id="badgeScore" class="badge">未运行</span>
+        <div class="panel-head" style="margin-top: 4px;">
+          <strong>IR2 结构与几何对齐报告</strong>
+          <span id="badgeScore" class="badge">未运行</span>
+        </div>
+        <div id="validationReport" class="report-box">点击「解析并构建 IR2」后自动执行结构校验与 DOM 坐标对齐检查；点击偏移项可定位预览节点。</div>
       </div>
-      <div id="validationReport" class="report-box">点击「解析并构建 IR2」后自动执行结构校验与 DOM 坐标对齐检查；点击偏移项可定位预览节点。</div>
     </section>
 
-    <!-- 中栏：多模式渲染对照 -->
+    <!-- 中栏：多模式渲染对照（支持直接点击文字编辑） -->
     <section class="panel col-mid">
       <div class="panel-head">
         <div class="tabs">
@@ -110,7 +184,8 @@
           <span><i class="dot" style="background:#faad14"></i>分割线</span>
         </div>
         <label class="mode-switch" id="previewModeWrap">
-          <input type="checkbox" id="chkShowLayoutGuides" /> 辅助线
+          <span class="edit-hint">点击渲染文字可改字/字号</span>
+          <input type="checkbox" id="chkShowLayoutGuides" style="margin-left:8px;" /> 辅助线
           <input type="checkbox" id="chkAbsoluteMode" style="margin-left:6px;" /> 绝对锚点
         </label>
       </div>
@@ -133,8 +208,8 @@
             <div class="stage" id="stageCompareLeft"></div>
           </div>
           <div>
-            <div class="sub-caption">IR2 自适应渲染（HTML/CSS）</div>
-            <div class="stage" id="stageCompareRight"></div>
+            <div class="sub-caption">IR2 自适应渲染（HTML/CSS）— 点击文字直接编辑</div>
+            <div class="stage editable-stage" id="stageCompareRight"></div>
           </div>
         </div>
         <div id="viewCurtain" class="view-pane hidden">
@@ -149,28 +224,73 @@
           <div class="stage" id="stageOriginal"></div>
         </div>
         <div id="viewPreview" class="view-pane hidden">
-          <div class="stage" id="stagePreview"></div>
+          <div class="stage editable-stage" id="stagePreview"></div>
+        </div>
+      </div>
+
+      <!-- 渲染区文字直改浮窗 -->
+      <div id="inlineTextEditor" class="inline-editor hidden">
+        <div class="inline-editor-head">
+          <strong id="inlineEditorTitle">编辑文本 T1</strong>
+          <button class="mini" id="btnCloseInlineEditor">✕</button>
+        </div>
+        <div class="inline-editor-body">
+          <label class="inline-field">
+            <span>文本内容：</span>
+            <textarea id="inpInlineText" rows="2"></textarea>
+          </label>
+          <div class="inline-row">
+            <label class="ctrl-label">
+              字号 (px)：
+              <button class="mini" id="btnFontMinus">-</button>
+              <input type="number" id="inpInlineFontSize" min="8" max="140" step="1" style="width:54px;" />
+              <button class="mini" id="btnFontPlus">+</button>
+            </label>
+            <label class="ctrl-label">
+              字重：
+              <select id="selInlineFontWeight">
+                <option value="400">400 常规</option>
+                <option value="500">500 中等</option>
+                <option value="600">600 半粗</option>
+                <option value="700">700 粗体</option>
+              </select>
+            </label>
+          </div>
+          <label class="ctrl-label" style="margin-top:2px;">
+            <input type="checkbox" id="chkSyncSameFontSize" /> 同步修改同原字号的所有文本
+          </label>
+        </div>
+        <div class="inline-editor-foot">
+          <button class="primary" id="btnSaveInlineText">保存并对所有文本生效</button>
+          <button id="btnCancelInlineText">取消</button>
         </div>
       </div>
     </section>
 
     <!-- 右栏：IR2 JSON / VLM 摘要 / HTML 代码 / 鸿蒙 ArkTS 代码 -->
-    <section class="panel col-right">
-      <div class="panel-head">
-        <div class="tabs">
-          <button class="tab active" data-json-tab="ir2">IR2 v2.2</button>
-          <button class="tab" data-json-tab="manifest">VLM 摘要</button>
-          <button class="tab" data-json-tab="html">HTML/CSS</button>
-          <button class="tab" data-json-tab="arkui">鸿蒙 ArkTS</button>
-          <button class="tab" data-json-tab="swiftui">iOS SwiftUI</button>
-          <button class="tab" data-json-tab="compose">Android Compose</button>
-          <button class="tab" data-json-tab="handoff">Agent 交付</button>
-        </div>
-        <label class="mini-check" id="compactAssetsWrap">
-          <input type="checkbox" id="chkCompactAssets" checked /> 折叠资产源码
-        </label>
+    <section class="panel col-right" id="panelRight">
+      <div class="panel-collapse-strip hidden" id="stripRight">
+        <button class="mini" id="btnExpandRight" title="展开右侧代码栏">«</button>
+        <span class="strip-label">代码输出</span>
       </div>
-      <textarea id="jsonOutput" readonly placeholder="生成的 IR2 JSON / 跨端代码将显示在这里..."></textarea>
+      <div class="panel-inner" id="innerRight">
+        <div class="panel-head">
+          <button class="mini" id="btnCollapseRight" title="折叠右侧栏">»</button>
+          <div class="tabs">
+            <button class="tab active" data-json-tab="ir2">IR2 v2.2</button>
+            <button class="tab" data-json-tab="manifest">VLM 摘要</button>
+            <button class="tab" data-json-tab="html">HTML/CSS</button>
+            <button class="tab" data-json-tab="arkui">鸿蒙 ArkTS</button>
+            <button class="tab" data-json-tab="swiftui">iOS SwiftUI</button>
+            <button class="tab" data-json-tab="compose">Android Compose</button>
+            <button class="tab" data-json-tab="handoff">Agent 交付</button>
+          </div>
+          <label class="mini-check" id="compactAssetsWrap">
+            <input type="checkbox" id="chkCompactAssets" checked /> 折叠资产源码
+          </label>
+        </div>
+        <textarea id="jsonOutput" readonly placeholder="生成的 IR2 JSON / 跨端代码将显示在这里..."></textarea>
+      </div>
     </section>
   </main>
 

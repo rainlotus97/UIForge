@@ -29,7 +29,11 @@
     activeMidTab: 'sidebyside',
     activeJsonTab: 'ir2',
     activeStates: {},
-    parseToken: 0
+    parseToken: 0,
+    editingNodeId: null,
+    editingOrigFontSize: null,
+    bundleItems: [],
+    mcpBundles: []
   };
 
   const els = {
@@ -66,7 +70,30 @@
     overlayLegend: document.getElementById('overlayLegend'),
     previewModeWrap: document.getElementById('previewModeWrap'),
     advancedBar: document.getElementById('advancedBar'),
-    patchInput: document.getElementById('patchInput')
+    patchInput: document.getElementById('patchInput'),
+    workspaceGrid: document.getElementById('workspaceGrid'),
+    panelLeft: document.getElementById('panelLeft'),
+    innerLeft: document.getElementById('innerLeft'),
+    stripLeft: document.getElementById('stripLeft'),
+    panelRight: document.getElementById('panelRight'),
+    innerRight: document.getElementById('innerRight'),
+    stripRight: document.getElementById('stripRight'),
+    selExportLang: document.getElementById('selExportLang'),
+    inpItemName: document.getElementById('inpItemName'),
+    inpItemNotes: document.getElementById('inpItemNotes'),
+    bundleBar: document.getElementById('bundleBar'),
+    lblBundleCount: document.getElementById('lblBundleCount'),
+    inpReqTitle: document.getElementById('inpReqTitle'),
+    inpReqLink: document.getElementById('inpReqLink'),
+    inpReqNotes: document.getElementById('inpReqNotes'),
+    bundleItemList: document.getElementById('bundleItemList'),
+    mcpPoolList: document.getElementById('mcpPoolList'),
+    inlineTextEditor: document.getElementById('inlineTextEditor'),
+    inlineEditorTitle: document.getElementById('inlineEditorTitle'),
+    inpInlineText: document.getElementById('inpInlineText'),
+    inpInlineFontSize: document.getElementById('inpInlineFontSize'),
+    selInlineFontWeight: document.getElementById('selInlineFontWeight'),
+    chkSyncSameFontSize: document.getElementById('chkSyncSameFontSize')
   };
 
   function setStatus(msg) {
@@ -423,17 +450,24 @@
     setStatus('已下载完整 design-ir2.json。');
   };
 
+  function buildSelectedCodeMap(irDoc, emitOpts, langChoice) {
+    const map = {};
+    if (langChoice === 'html' || langChoice === 'all') map.html = emitHtmlDocument(irDoc, emitOpts);
+    if (langChoice === 'arkui' || langChoice === 'all') map.arkui = emitArkUI(irDoc, emitOpts);
+    if (langChoice === 'swiftui' || langChoice === 'all') map.swiftui = emitSwiftUI(irDoc, emitOpts);
+    if (langChoice === 'compose' || langChoice === 'all') map.compose = emitCompose(irDoc, emitOpts);
+    return map;
+  }
+
   document.getElementById('btnExportHandoff').onclick = async () => {
     if (!state.irDoc || !state.l1Scene) return;
-    setStatus('正在打包 Agent 交付包 (PNG + 标注图 + 多端代码 + IR2 树)...');
+    const langChoice = els.selExportLang ? els.selExportLang.value : 'all';
+    setStatus(`正在打包 Agent 交付包 (${langChoice.toUpperCase()})...`);
     const emitOpts = currentEmitOptions(state.irDoc);
     const md = emitAgentHandoff(state.irDoc, emitOpts);
     const skillMd = emitAgentSkillMd(state.irDoc, emitOpts);
     const blueprintJson = JSON.stringify(emitCompactBlueprint(state.irDoc), null, 2);
-    const htmlCode = emitHtmlDocument(state.irDoc, emitOpts);
-    const arkCode = emitArkUI(state.irDoc, emitOpts);
-    const swiftCode = emitSwiftUI(state.irDoc, emitOpts);
-    const composeCode = emitCompose(state.irDoc, emitOpts);
+    const codeMap = buildSelectedCodeMap(state.irDoc, emitOpts, langChoice);
     const irJson = JSON.stringify(state.irDoc, null, 2);
 
     const [cleanDataUrl, annotatedDataUrl] = await Promise.all([
@@ -458,6 +492,17 @@
       }
     }
 
+    const codeFileNames = {
+      html: 'code/index.html',
+      arkui: 'code/Component.ets',
+      swiftui: 'code/Component.swift',
+      compose: 'code/Component.kt'
+    };
+    const codeEntries = Object.entries(codeMap).map(([k, data]) => ({
+      name: codeFileNames[k] || `code/${k}.txt`,
+      data
+    }));
+
     const zipBytes = buildZip([
       { name: 'SKILL.md', data: skillMd },
       { name: 'ground-truth.png', data: base64DataUrlToBytes(cleanDataUrl) },
@@ -466,18 +511,16 @@
       { name: 'blueprint-ir2-lite.json', data: blueprintJson },
       { name: 'design-ir2.json', data: irJson },
       ...svgAssetEntries,
-      { name: 'code/index.html', data: htmlCode },
-      { name: 'code/Component.ets', data: arkCode },
-      { name: 'code/Component.swift', data: swiftCode },
-      { name: 'code/Component.kt', data: composeCode }
+      ...codeEntries
     ]);
 
     const blob = new Blob([zipBytes], { type: 'application/zip' });
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob);
-    a.download = 'ir2-agent-handoff.zip';
+    const suffix = langChoice === 'all' ? 'all' : langChoice;
+    a.download = `ir2-handoff-${suffix}.zip`;
     a.click();
-    setStatus('已导出完整交付包 ir2-agent-handoff.zip（含原图PNG、标注PNG、AGENT_HANDOFF.md、4端直出代码、design-ir2.json）。');
+    setStatus(`已导出交付包 ir2-handoff-${suffix}.zip（目标语言：${langChoice}）。`);
   };
 
   document.getElementById('btnExportCleanPng').onclick = () => {
@@ -572,6 +615,308 @@
       if (state.irDoc) els.jsonOutput.value = formatOutputForView(state.irDoc);
     };
   });
+
+  // --- 1. Collapsible Left & Right Panels ---
+  function setPanelCollapsed(side, collapsed) {
+    if (side === 'left') {
+      els.panelLeft.classList.toggle('collapsed', collapsed);
+      els.innerLeft.classList.toggle('hidden', collapsed);
+      els.stripLeft.classList.toggle('hidden', !collapsed);
+      els.workspaceGrid.classList.toggle('left-collapsed', collapsed);
+    } else {
+      els.panelRight.classList.toggle('collapsed', collapsed);
+      els.innerRight.classList.toggle('hidden', collapsed);
+      els.stripRight.classList.toggle('hidden', !collapsed);
+      els.workspaceGrid.classList.toggle('right-collapsed', collapsed);
+    }
+  }
+  document.getElementById('btnCollapseLeft').onclick = () => setPanelCollapsed('left', true);
+  document.getElementById('btnExpandLeft').onclick = () => setPanelCollapsed('left', false);
+  document.getElementById('btnCollapseRight').onclick = () => setPanelCollapsed('right', true);
+  document.getElementById('btnExpandRight').onclick = () => setPanelCollapsed('right', false);
+
+  // --- 2. Direct Inline Text & FontSize Editing on Rendered Stage ---
+  function findNodeById(root, id) {
+    if (!root) return null;
+    if (root.id === id) return root;
+    for (const child of root.children || []) {
+      const found = findNodeById(child, id);
+      if (found) return found;
+    }
+    return null;
+  }
+
+  function closeInlineEditor() {
+    state.editingNodeId = null;
+    state.editingOrigFontSize = null;
+    els.inlineTextEditor.classList.add('hidden');
+    document.querySelectorAll('.editing-active').forEach(el => el.classList.remove('editing-active'));
+  }
+
+  function openInlineEditor(nodeId) {
+    if (!state.irDoc?.root) return;
+    const node = findNodeById(state.irDoc.root, nodeId);
+    if (!node || node.type !== 'Text') return;
+
+    state.editingNodeId = nodeId;
+    const fs = Number(node.text?.style?.fontSize) || 14;
+    state.editingOrigFontSize = fs;
+
+    els.inlineEditorTitle.textContent = `编辑文本 ${nodeId}`;
+    els.inpInlineText.value = node.text?.content || '';
+    els.inpInlineFontSize.value = Math.round(fs);
+    els.selInlineFontWeight.value = String(node.text?.style?.fontWeight || 400);
+    els.chkSyncSameFontSize.checked = false;
+    els.inlineTextEditor.classList.remove('hidden');
+
+    document.querySelectorAll('.editing-active').forEach(el => el.classList.remove('editing-active'));
+    document.querySelectorAll(`[data-ir-id="${nodeId}"]`).forEach(el => el.classList.add('editing-active'));
+  }
+
+  function handleStageTextClick(e) {
+    const target = e.target?.closest?.('[data-ir-type="Text"][data-ir-id]');
+    if (!target) return;
+    e.stopPropagation();
+    openInlineEditor(target.getAttribute('data-ir-id'));
+  }
+
+  els.stageCompareRight.addEventListener('click', handleStageTextClick);
+  els.stagePreview.addEventListener('click', handleStageTextClick);
+  document.getElementById('btnCloseInlineEditor').onclick = closeInlineEditor;
+  document.getElementById('btnCancelInlineText').onclick = closeInlineEditor;
+
+  document.getElementById('btnFontMinus').onclick = () => {
+    const cur = parseInt(els.inpInlineFontSize.value, 10) || 14;
+    els.inpInlineFontSize.value = Math.max(8, cur - 1);
+  };
+  document.getElementById('btnFontPlus').onclick = () => {
+    const cur = parseInt(els.inpInlineFontSize.value, 10) || 14;
+    els.inpInlineFontSize.value = Math.min(140, cur + 1);
+  };
+
+  document.getElementById('btnSaveInlineText').onclick = () => {
+    if (!state.hydratedIrDoc?.root || !state.editingNodeId) return;
+    const newText = els.inpInlineText.value;
+    const newFs = Math.max(8, Math.min(140, Number(els.inpInlineFontSize.value) || 14));
+    const newFw = Number(els.selInlineFontWeight.value) || 400;
+    const syncSame = els.chkSyncSameFontSize.checked;
+    const origFs = state.editingOrigFontSize;
+
+    let updated = 0;
+    function walkAndUpdate(node) {
+      if (node.type === 'Text' && node.text) {
+        const isTarget = node.id === state.editingNodeId;
+        const isSameFs = syncSame && origFs && Math.abs((node.text.style?.fontSize || 14) - origFs) <= 0.5;
+        if (isTarget || isSameFs) {
+          node.text.style = node.text.style || {};
+          if (isTarget && typeof newText === 'string' && newText.trim()) {
+            node.text.content = newText;
+          }
+          const prevFs = node.text.style.fontSize || 14;
+          node.text.style.fontSize = newFs;
+          if (isTarget) node.text.style.fontWeight = newFw;
+
+          const prevLh = node.text.style.lineHeight?.value;
+          if (!prevLh || prevLh < newFs * 1.15 || Math.abs(newFs - prevFs) >= 1) {
+            node.text.style.lineHeight = { value: Math.round(newFs * 1.35 * 10) / 10, unit: 'px' };
+          }
+          if (isTarget) {
+            delete node.text.fallbackGlyphAssetId;
+            if (node.meta) {
+              delete node.meta.needsOcr;
+              node.meta.ocrHydrated = true;
+              node.meta.provenance = 'manual_inline_edit';
+            }
+          }
+          updated++;
+        }
+      }
+      if (node.children) node.children.forEach(walkAndUpdate);
+    }
+
+    walkAndUpdate(state.hydratedIrDoc.root);
+    recomputeAndRender();
+    closeInlineEditor();
+    setStatus(`已保存文本修改（共更新 ${updated} 处），已同步生效到所有预览、代码输出与导出包。`);
+  };
+
+  // --- 3. Requirement Bundle Assembly & MCP Push ---
+  function getMcpApiBase() {
+    return (typeof window !== 'undefined' && window.location?.protocol === 'file:')
+      ? 'http://127.0.0.1:4173'
+      : '';
+  }
+
+  async function buildCurrentBundleItem() {
+    const langChoice = els.selExportLang ? els.selExportLang.value : 'html';
+    const emitOpts = currentEmitOptions(state.irDoc);
+    const cleanDataUrl = await exportPng(state.rawSvg, state.l1Scene.flatNodes, state.l1Scene.viewport, {
+      annotated: false,
+      stripArtboardBg: true,
+      tightCrop: true,
+      download: false
+    });
+    const svgAssets = [];
+    for (const [assetId, asset] of Object.entries(state.irDoc.assets || {})) {
+      if (asset && asset.kind === 'svg' && typeof asset.content === 'string') {
+        svgAssets.push({ id: assetId, content: asset.content });
+      }
+    }
+    const defaultName = `UI组件_${state.bundleItems.length + 1}`;
+    return {
+      id: `ui_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      name: (els.inpItemName.value || '').trim() || defaultName,
+      notes: (els.inpItemNotes.value || '').trim(),
+      targetLang: langChoice,
+      viewport: state.irDoc.meta?.viewport || state.l1Scene.viewport,
+      irJson: state.irDoc,
+      blueprintJson: emitCompactBlueprint(state.irDoc),
+      handoffMd: emitAgentHandoff(state.irDoc, emitOpts),
+      code: buildSelectedCodeMap(state.irDoc, emitOpts, langChoice),
+      svgAssets,
+      pngDataUrl: cleanDataUrl
+    };
+  }
+
+  function renderBundleItems() {
+    els.lblBundleCount.textContent = String(state.bundleItems.length);
+    if (state.bundleItems.length === 0) {
+      els.bundleItemList.textContent = '尚未加入组件。加工好 SVG 并填写名称/备注后点击「+ 加入需求包」。';
+      return;
+    }
+    els.bundleItemList.innerHTML = state.bundleItems.map((it, idx) => (
+      `<div class="bundle-row">` +
+        `<div><strong>${idx + 1}. ${it.name}</strong> <span style="color:#57606a;">(${it.targetLang})</span>` +
+        (it.notes ? `<div style="color:#57606a;">备注：${it.notes}</div>` : '') +
+        `</div>` +
+        `<button class="mini" data-remove-bundle-item="${idx}">移除</button>` +
+      `</div>`
+    )).join('');
+
+    els.bundleItemList.querySelectorAll('[data-remove-bundle-item]').forEach(btn => {
+      btn.onclick = () => {
+        const idx = Number(btn.getAttribute('data-remove-bundle-item'));
+        state.bundleItems.splice(idx, 1);
+        renderBundleItems();
+      };
+    });
+  }
+
+  async function refreshMcpPool() {
+    try {
+      const resp = await fetch(`${getMcpApiBase()}/api/mcp/bundles`);
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      const data = await resp.json();
+      state.mcpBundles = Array.isArray(data.bundles) ? data.bundles : [];
+      if (state.mcpBundles.length === 0) {
+        els.mcpPoolList.textContent = 'MCP 需求池为空。推送后可直接让 Agent 读取。';
+        return;
+      }
+      els.mcpPoolList.innerHTML = state.mcpBundles.map((b, idx) => (
+        `<div class="bundle-row">` +
+          `<div><strong>#${idx + 1} [${b.shortId}] ${b.title}</strong> <span style="color:#57606a;">(${b.status} · ${b.items?.length || 0}组件)</span>` +
+          (b.reqLink ? `<div style="color:#0969da;">关联: ${b.reqLink}</div>` : '') +
+          `</div>` +
+          `<button class="mini" data-del-mcp-bundle="${b.id}">删除</button>` +
+        `</div>`
+      )).join('');
+
+      els.mcpPoolList.querySelectorAll('[data-del-mcp-bundle]').forEach(btn => {
+        btn.onclick = async () => {
+          const id = btn.getAttribute('data-del-mcp-bundle');
+          await fetch(`${getMcpApiBase()}/api/mcp/bundles?id=${encodeURIComponent(id)}`, { method: 'DELETE' });
+          refreshMcpPool();
+        };
+      });
+    } catch (err) {
+      els.mcpPoolList.textContent = `无法连接本地服务（请使用 npm run dev 启动）：${err.message}`;
+    }
+  }
+
+  async function pushBundleToMcp(payload) {
+    const resp = await fetch(`${getMcpApiBase()}/api/mcp/bundles`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+    const data = await resp.json();
+    if (!resp.ok || !data.ok) throw new Error(data.error || `HTTP ${resp.status}`);
+    return data.bundle;
+  }
+
+  document.getElementById('btnToggleBundleBar').onclick = () => {
+    const willShow = els.bundleBar.classList.contains('hidden');
+    els.bundleBar.classList.toggle('hidden');
+    if (willShow) refreshMcpPool();
+  };
+  document.getElementById('btnCloseBundleBar').onclick = () => els.bundleBar.classList.add('hidden');
+  document.getElementById('btnRefreshMcpPool').onclick = refreshMcpPool;
+  document.getElementById('btnClearBundle').onclick = () => {
+    state.bundleItems = [];
+    renderBundleItems();
+  };
+
+  document.getElementById('btnAddToBundle').onclick = async () => {
+    if (!state.irDoc || !state.l1Scene) {
+      setStatus('请先解析 SVG 生成 IR2，再加入需求包。');
+      return;
+    }
+    try {
+      const item = await buildCurrentBundleItem();
+      state.bundleItems.push(item);
+      renderBundleItems();
+      els.bundleBar.classList.remove('hidden');
+      setStatus(`已将「${item.name}」加入当前需求包（共 ${state.bundleItems.length} 个组件）。`);
+    } catch (err) {
+      setStatus(`加入需求包失败：${err.message}`);
+    }
+  };
+
+  document.getElementById('btnPushMcp').onclick = async () => {
+    if (state.bundleItems.length === 0) {
+      setStatus('当前需求包为空，请先点击「+ 加入需求包」。');
+      return;
+    }
+    try {
+      const langChoice = els.selExportLang ? els.selExportLang.value : 'html';
+      const title = (els.inpReqTitle.value || '').trim() || `UI需求_${new Date().toLocaleTimeString()}`;
+      const saved = await pushBundleToMcp({
+        title,
+        reqLink: (els.inpReqLink.value || '').trim(),
+        notes: (els.inpReqNotes.value || '').trim(),
+        targetLang: langChoice,
+        items: state.bundleItems
+      });
+      state.bundleItems = [];
+      renderBundleItems();
+      await refreshMcpPool();
+      setStatus(`🚀 已推送需求包「${saved.title}」(${saved.shortId}) 到 MCP 需求池！可直接让 Agent 读取实现，无需复制文案。`);
+    } catch (err) {
+      setStatus(`推送 MCP 失败（请确认已运行 npm run dev）：${err.message}`);
+    }
+  };
+
+  document.getElementById('btnQuickPushMcp').onclick = async () => {
+    if (!state.irDoc || !state.l1Scene) {
+      setStatus('请先解析 SVG 生成 IR2，再推送到 MCP。');
+      return;
+    }
+    try {
+      const item = await buildCurrentBundleItem();
+      const saved = await pushBundleToMcp({
+        title: (els.inpReqTitle.value || '').trim() || item.name,
+        reqLink: (els.inpReqLink.value || '').trim(),
+        notes: (els.inpReqNotes.value || '').trim() || item.notes,
+        targetLang: item.targetLang,
+        items: [item]
+      });
+      els.bundleBar.classList.remove('hidden');
+      await refreshMcpPool();
+      setStatus(`⚡ 已将「${item.name}」直接推送到 MCP (${saved.shortId})！`);
+    } catch (err) {
+      setStatus(`推送 MCP 失败（请确认已运行 npm run dev）：${err.message}`);
+    }
+  };
 
   // Keep workbench empty by default; user can load sample fixtures or paste SVG manually
 })(window.IR2);
