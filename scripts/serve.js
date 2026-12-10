@@ -93,7 +93,8 @@ function startServer(port = PORT) {
 
     res.setHeader('Access-Control-Allow-Origin', '*');
     res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PATCH, DELETE, OPTIONS');
-    res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Mcp-Session-Id, Accept');
+    res.setHeader('Access-Control-Expose-Headers', 'Mcp-Session-Id');
     if (req.method === 'OPTIONS') {
       res.writeHead(204);
       res.end();
@@ -155,22 +156,52 @@ function startServer(port = PORT) {
       return;
     }
 
-    if (reqPath === '/mcp' && req.method === 'POST') {
-      try {
-        const rpcReq = await readJsonBody(req);
-        const rpcResp = processJsonRpcRequest(rpcReq);
-        if (!rpcResp) {
-          res.writeHead(202);
-          res.end();
-          return;
-        }
+    if (reqPath === '/mcp') {
+      if (req.method === 'DELETE') {
         res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
-        res.end(JSON.stringify(rpcResp));
-      } catch (err) {
-        res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
-        res.end(JSON.stringify({ jsonrpc: '2.0', id: null, error: { code: -32700, message: err.message } }));
+        res.end(JSON.stringify({ ok: true }));
+        return;
       }
-      return;
+      if (req.method === 'GET') {
+        res.writeHead(405, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ error: 'Method Not Allowed: use POST /mcp for Streamable HTTP or GET /sse for legacy SSE' }));
+        return;
+      }
+      if (req.method === 'POST') {
+        try {
+          const rpcReq = await readJsonBody(req);
+          const sessionId = req.headers['mcp-session-id'] || (crypto.randomUUID ? crypto.randomUUID() : crypto.randomBytes(12).toString('hex'));
+          if (Array.isArray(rpcReq)) {
+            const results = rpcReq.map(processJsonRpcRequest).filter(Boolean);
+            if (results.length === 0) {
+              res.writeHead(202, { 'Mcp-Session-Id': String(sessionId) });
+              res.end();
+              return;
+            }
+            res.writeHead(200, {
+              'Content-Type': 'application/json; charset=utf-8',
+              'Mcp-Session-Id': String(sessionId)
+            });
+            res.end(JSON.stringify(results));
+            return;
+          }
+          const rpcResp = processJsonRpcRequest(rpcReq);
+          if (!rpcResp) {
+            res.writeHead(202, { 'Mcp-Session-Id': String(sessionId) });
+            res.end();
+            return;
+          }
+          res.writeHead(200, {
+            'Content-Type': 'application/json; charset=utf-8',
+            'Mcp-Session-Id': String(sessionId)
+          });
+          res.end(JSON.stringify(rpcResp));
+        } catch (err) {
+          res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
+          res.end(JSON.stringify({ jsonrpc: '2.0', id: null, error: { code: -32700, message: err.message } }));
+        }
+        return;
+      }
     }
 
     if (reqPath === LIVE_RELOAD_ROUTE && req.method === 'GET') {

@@ -819,8 +819,8 @@
   });
 
   document.getElementById('mcpEndpointBadge').onclick = () => {
-    navigator.clipboard?.writeText('http://127.0.0.1:4173/sse')
-      .then(() => setStatus('已复制 MCP SSE 地址：http://127.0.0.1:4173/sse'));
+    navigator.clipboard?.writeText('http://127.0.0.1:4173/mcp')
+      .then(() => setStatus('已复制 MCP 地址：http://127.0.0.1:4173/mcp'));
   };
 
   function toggleNewReqInputs() {

@@ -244,13 +244,18 @@ function processJsonRpcRequest(msg) {
   if (id === undefined || id === null) return null;
 
   if (method === 'initialize') {
+    const clientVersion = params?.protocolVersion;
+    const negotiatedVersion = (clientVersion === '2025-03-26' || clientVersion === '2024-11-05')
+      ? clientVersion
+      : '2025-03-26';
     return {
       jsonrpc: '2.0',
       id,
       result: {
-        protocolVersion: PROTOCOL_VERSION,
+        protocolVersion: negotiatedVersion,
         capabilities: { tools: {} },
-        serverInfo: SERVER_INFO
+        serverInfo: SERVER_INFO,
+        instructions: 'Use ui-forge to inspect and implement UI requirement bundles created in the UI Forge workbench. Call list_requirements to see available requirement IDs (e.g. R-xxxxxx), get_requirement_bundle to retrieve all decomposed UI components, blueprints, ground-truth PNGs, and external requirement links (reqLink), and update_requirement_status when implementation finishes.'
       }
     };
   }
