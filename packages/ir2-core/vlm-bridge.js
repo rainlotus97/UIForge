@@ -257,12 +257,12 @@
             node.meta.ocrHydrated = true;
             delete node.text.fallbackGlyphAssetId;
             const origH = node.layout.boundingBox?.height || 0;
-            const hasExplicitLh = typeof entry === 'object' && entry.lineHeight;
-            if (!hasExplicitLh && origH > 0 && !newText.includes('\n')) {
-              node.text.style.lineHeight = { value: round(Math.max(origH, origH + 1), 1), unit: 'px' };
-            }
             const fsNow = node.text.style.fontSize || 14;
             const isSingleLineGlyph = !newText.includes('\n') && (origH <= 0 || origH <= fsNow * 1.85);
+            const hasExplicitLh = typeof entry === 'object' && entry.lineHeight;
+            if (!hasExplicitLh && origH > 0 && isSingleLineGlyph) {
+              node.text.style.lineHeight = { value: round(Math.max(origH, origH + 1), 1), unit: 'px' };
+            }
             if (!node.text.overflowPolicy && isSingleLineGlyph && newText.length <= 24) {
               if (node.layout?.position === 'absolute') {
                 node.text.overflowPolicy = { mode: 'nowrap', maxLines: 1 };
@@ -598,65 +598,111 @@
    * using real TextMetrics (no snap-table or magic ratio estimation).
    */
   function fitTextMetricsSync(measureFn, text, targetBox, inkDensityProbeFn = null, svgDensity = null) {
-    const tw = Math.max(1, targetBox?.width || 16);
-    const th = Math.max(1, targetBox?.height || 14);
-    const lines = String(text || '').split('\n').filter(Boolean);
-    const sampleLine = lines.reduce((a, b) => (b.length > a.length ? b : a), text || 'A');
-    const lineCount = Math.max(1, lines.length);
-    const singleTargetH = th / lineCount;
+    const tw = Math.max(1, Number.isFinite(targetBox?.width) ? targetBox.width : 16);
+    const th = Math.max(1, Number.isFinite(targetBox?.height) ? targetBox.height : 14);
+    if (typeof measureFn !== 'function') {
+      const fallbackFs = Math.max(8, Math.min(120, Math.round(th)));
+      return { fontSize: fallbackFs, fontWeight: 400, lineHeight: { value: round(Math.max(th, fallbackFs * 1.25), 1), unit: 'px' } };
+    }
+    const rawText = String(text ?? '');
+    const explicitLines = rawText.split('\n').filter(Boolean);
+    const linesToMeasure = explicitLines.length > 0 ? explicitLines : [rawText || 'A'];
+    const sampleLine = linesToMeasure.reduce((a, b) => (b.length > a.length ? b : a), linesToMeasure[0]);
 
-    const minFs = Math.max(8, Math.floor(singleTargetH * 0.65));
-    const maxFs = Math.min(120, Math.ceil(singleTargetH * 2.5));
+    const estimateVisualLines = (fs, fw, sampleMw) => {
+      if (linesToMeasure.length === 1) {
+        return sampleMw <= tw * 1.05 ? 1 : Math.ceil(sampleMw / tw);
+      }
+      let total = 0;
+      for (const line of linesToMeasure) {
+        const ltm = measureFn(fs, fw, line);
+        const lw = ltm
+          ? Math.max(1, (Number.isFinite(ltm.actualBoundingBoxLeft) ? ltm.actualBoundingBoxLeft : 0) +
+              (Number.isFinite(ltm.actualBoundingBoxRight) ? ltm.actualBoundingBoxRight : (Number.isFinite(ltm.width) ? ltm.width : 0)))
+          : tw;
+        total += lw <= tw * 1.05 ? 1 : Math.ceil(lw / tw);
+      }
+      return Math.max(linesToMeasure.length, total);
+    };
+
+    const minFs = 8;
+    const maxFs = Math.min(120, Math.max(16, Math.ceil(th * 2.5)));
     const candidates = [];
     const fallbackCandidates = [];
 
     for (let fs = minFs; fs <= maxFs; fs++) {
-      const tm = measureFn(fs, 400, sampleLine);
+      let tm;
+      try {
+        tm = measureFn(fs, 400, sampleLine);
+      } catch (_) {
+        continue;
+      }
       if (!tm) continue;
-      const mh = Math.max(1, (tm.actualBoundingBoxAscent || 0) + (tm.actualBoundingBoxDescent || 0));
-      const mw = Math.max(1, (tm.actualBoundingBoxLeft || 0) + (tm.actualBoundingBoxRight || tm.width || 0));
-      const hErr = Math.abs(mh - singleTargetH) / singleTargetH;
-      const wErr = Math.abs(mw - tw) / tw;
+      const asc = Number.isFinite(tm.actualBoundingBoxAscent) ? tm.actualBoundingBoxAscent : 0;
+      const desc = Number.isFinite(tm.actualBoundingBoxDescent) ? tm.actualBoundingBoxDescent : 0;
+      const mh = Math.max(1, asc + desc);
+      const left = Number.isFinite(tm.actualBoundingBoxLeft) ? tm.actualBoundingBoxLeft : 0;
+      const right = Number.isFinite(tm.actualBoundingBoxRight) ? tm.actualBoundingBoxRight : (Number.isFinite(tm.width) ? tm.width : 0);
+      const mw = Math.max(1, left + right);
+
+      const estLines = estimateVisualLines(fs, 400, mw);
+      const estLineStep = Math.max(mh * 1.15, fs * 1.3);
+      const expectedTotalH = estLines === 1 ? mh : mh + (estLines - 1) * estLineStep;
+
+      const hErr = Math.abs(expectedTotalH - th) / th;
+      const wErr = estLines === 1
+        ? Math.abs(mw - tw) / tw
+        : (mw < tw ? (tw - mw) / tw : Math.abs(mw / estLines - tw * 0.85) / tw);
       const score = hErr * 3.0 + wErr * 1.2;
       if (hErr <= 0.16) {
-        candidates.push({ fs, mh, mw, hErr, wErr, score });
+        candidates.push({ fs, mh, mw, estLines, hErr, wErr, score });
       } else if (hErr <= 0.30) {
-        fallbackCandidates.push({ fs, mh, mw, hErr, wErr, score });
+        fallbackCandidates.push({ fs, mh, mw, estLines, hErr, wErr, score });
       }
     }
 
     const pool = candidates.length > 0 ? candidates : fallbackCandidates;
     if (pool.length === 0) {
-      return { fontSize: Math.max(10, round(singleTargetH)), fontWeight: 400, lineHeight: { value: round(th + 0.5, 1), unit: 'px' } };
+      return { fontSize: Math.max(10, round(th)), fontWeight: 400, lineHeight: { value: round(th + 0.5, 1), unit: 'px' } };
     }
 
     pool.sort((a, b) => a.score - b.score);
     const bestGeo = pool[0];
-    let best = { fontSize: bestGeo.fs, fontWeight: 400, mh: bestGeo.mh, score: bestGeo.score };
+    let best = { fontSize: bestGeo.fs, fontWeight: 400, mh: bestGeo.mh, estLines: bestGeo.estLines, score: bestGeo.score };
 
-    if (typeof inkDensityProbeFn === 'function' && svgDensity !== null) {
+    if (typeof inkDensityProbeFn === 'function' && svgDensity !== null && Number.isFinite(svgDensity)) {
       const topFs = pool.slice(0, 2).filter(c => c.score <= bestGeo.score + 0.04);
       let bestCombined = Infinity;
       for (const cand of topFs) {
         for (const fw of [400, 500, 600, 700]) {
-          const probe = inkDensityProbeFn(cand.fs, fw, sampleLine);
-          if (!probe) continue;
-          const hErr = Math.abs(probe.mh - singleTargetH) / singleTargetH;
-          const wErr = Math.abs(probe.mw - tw) / tw;
+          let probe;
+          try {
+            probe = inkDensityProbeFn(cand.fs, fw, sampleLine);
+          } catch (_) {
+            continue;
+          }
+          if (!probe || !Number.isFinite(probe.mh) || !Number.isFinite(probe.mw) || !Number.isFinite(probe.density)) continue;
+          const estLines = estimateVisualLines(cand.fs, fw, probe.mw);
+          const estLineStep = Math.max(probe.mh * 1.15, cand.fs * 1.3);
+          const expectedTotalH = estLines === 1 ? probe.mh : probe.mh + (estLines - 1) * estLineStep;
+          const hErr = Math.abs(expectedTotalH - th) / th;
+          const wErr = estLines === 1
+            ? Math.abs(probe.mw - tw) / tw
+            : (probe.mw < tw ? (tw - probe.mw) / tw : Math.abs(probe.mw / estLines - tw * 0.85) / tw);
           const dErr = Math.abs(probe.density - svgDensity);
           const fwPrior = fw === 400 ? 0 : (fw === 500 ? 0.025 : 0.065);
           const total = hErr * 1.4 + wErr * 1.2 + dErr * 2.6 + fwPrior;
           if (total < bestCombined) {
             bestCombined = total;
-            best = { fontSize: cand.fs, fontWeight: fw, mh: probe.mh, score: total };
+            best = { fontSize: cand.fs, fontWeight: fw, mh: probe.mh, estLines, score: total };
           }
         }
       }
     }
 
-    const fitLineH = lineCount === 1
+    const fitLineH = best.estLines <= 1
       ? round(Math.max(th, Math.min(th + 1.5, best.mh + 0.5)), 1)
-      : round(Math.max(singleTargetH, best.mh * 1.15), 1);
+      : round(Math.max(best.fontSize * 1.15, Math.min(best.fontSize * 1.6, (th - best.mh) / (best.estLines - 1))), 1);
 
     return {
       fontSize: best.fontSize,

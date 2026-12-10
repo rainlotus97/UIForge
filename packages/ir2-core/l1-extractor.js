@@ -22,13 +22,140 @@
   const ICON_NAME_RE = /^(ic|icon|logo|arrow|chevron|close|badge_icon|glyph)/i;
   const INTERACTIVE_OR_CONTAINER_RE = /^(switch|toggle|btn|button|badge|pill|card|section|trigger|profile|header|row|col|grid)/i;
 
+  function extractSubpathBands(d) {
+    if (typeof d !== 'string' || !d) return [];
+    const tokens = d.match(/[MLHVCSQTAZmlhvcsqtaz]|[-+]?(?:\d*\.\d+|\d+\.?)(?:[eE][-+]?\d+)?/g);
+    if (!tokens || tokens.length < 3) return [];
+
+    const subBoxes = [];
+    let curX = 0, curY = 0, startX = 0, startY = 0;
+    let curBox = null;
+    const pushPoint = (x, y) => {
+      if (!Number.isFinite(x) || !Number.isFinite(y)) return;
+      if (!curBox) {
+        curBox = { minX: x, minY: y, maxX: x, maxY: y };
+      } else {
+        if (x < curBox.minX) curBox.minX = x;
+        if (x > curBox.maxX) curBox.maxX = x;
+        if (y < curBox.minY) curBox.minY = y;
+        if (y > curBox.maxY) curBox.maxY = y;
+      }
+    };
+    const flushBox = () => {
+      if (curBox && curBox.maxY >= curBox.minY) subBoxes.push(curBox);
+      curBox = null;
+    };
+
+    let i = 0;
+    let cmd = '';
+    while (i < tokens.length) {
+      if (/^[MLHVCSQTAZmlhvcsqtaz]$/.test(tokens[i])) {
+        cmd = tokens[i++];
+        if (cmd === 'Z' || cmd === 'z') {
+          curX = startX;
+          curY = startY;
+          flushBox();
+          continue;
+        }
+      }
+      if (!cmd) { i++; continue; }
+      const isRel = cmd >= 'a' && cmd <= 'z';
+      const up = cmd.toUpperCase();
+      if (up === 'M') {
+        if (i + 1 >= tokens.length) break;
+        flushBox();
+        const nx = parseFloat(tokens[i++]);
+        const ny = parseFloat(tokens[i++]);
+        if (!Number.isFinite(nx) || !Number.isFinite(ny)) break;
+        curX = isRel ? curX + nx : nx;
+        curY = isRel ? curY + ny : ny;
+        startX = curX;
+        startY = curY;
+        pushPoint(curX, curY);
+        cmd = isRel ? 'l' : 'L';
+      } else if (up === 'H') {
+        if (i >= tokens.length) break;
+        const nx = parseFloat(tokens[i++]);
+        if (!Number.isFinite(nx)) break;
+        curX = isRel ? curX + nx : nx;
+        pushPoint(curX, curY);
+      } else if (up === 'V') {
+        if (i >= tokens.length) break;
+        const ny = parseFloat(tokens[i++]);
+        if (!Number.isFinite(ny)) break;
+        curY = isRel ? curY + ny : ny;
+        pushPoint(curX, curY);
+      } else if (up === 'A') {
+        if (i + 6 >= tokens.length) break;
+        i += 5;
+        const nx = parseFloat(tokens[i++]);
+        const ny = parseFloat(tokens[i++]);
+        if (!Number.isFinite(nx) || !Number.isFinite(ny)) break;
+        curX = isRel ? curX + nx : nx;
+        curY = isRel ? curY + ny : ny;
+        pushPoint(curX, curY);
+      } else {
+        const pairCount = up === 'C' ? 3 : (up === 'S' || up === 'Q' ? 2 : 1);
+        if (i + pairCount * 2 - 1 >= tokens.length) break;
+        const baseX = curX, baseY = curY;
+        for (let p = 0; p < pairCount; p++) {
+          const nx = parseFloat(tokens[i++]);
+          const ny = parseFloat(tokens[i++]);
+          if (!Number.isFinite(nx) || !Number.isFinite(ny)) break;
+          const ax = isRel ? baseX + nx : nx;
+          const ay = isRel ? baseY + ny : ny;
+          pushPoint(ax, ay);
+          if (p === pairCount - 1) {
+            curX = ax;
+            curY = ay;
+          }
+        }
+      }
+    }
+    flushBox();
+    if (subBoxes.length < 2) return [];
+
+    // Merge overlapping Y-intervals to identify horizontal text lines
+    const sorted = subBoxes.slice().sort((a, b) => a.minY - b.minY);
+    const bands = [{ minY: sorted[0].minY, maxY: sorted[0].maxY, minX: sorted[0].minX, maxX: sorted[0].maxX, count: 1 }];
+    for (let k = 1; k < sorted.length; k++) {
+      const sb = sorted[k];
+      const last = bands[bands.length - 1];
+      if (sb.minY <= last.maxY) {
+        if (sb.maxY > last.maxY) last.maxY = sb.maxY;
+        if (sb.minX < last.minX) last.minX = sb.minX;
+        if (sb.maxX > last.maxX) last.maxX = sb.maxX;
+        last.count++;
+      } else {
+        bands.push({ minY: sb.minY, maxY: sb.maxY, minX: sb.minX, maxX: sb.maxX, count: 1 });
+      }
+    }
+    return bands;
+  }
+
   function estimateOutlinedFontSize(box, d) {
-    const mCount = (d.match(/[Mm]/g) || []).length;
-    const estChars = Math.max(1, box.width / Math.max(1, box.height * 0.72));
+    if (!box || !Number.isFinite(box.height) || box.height <= 0) return 14;
+    const pathD = typeof d === 'string' ? d : '';
+    const mCount = (pathD.match(/[Mm]/g) || []).length;
+    const rawW = Number.isFinite(box.width) && box.width > 0 ? box.width : box.height;
+
+    let lineH = box.height;
+    const bands = extractSubpathBands(pathD);
+    if (bands.length >= 2) {
+      const substantial = bands.filter(b => b.count >= 2 || (b.maxX - b.minX) >= rawW * 0.15);
+      if (substantial.length >= 2) {
+        const heights = substantial.map(b => b.maxY - b.minY).filter(h => h > 0).sort((a, b) => a - b);
+        if (heights.length >= 2) {
+          lineH = heights[Math.floor(heights.length / 2)];
+        }
+      }
+    }
+
+    const estChars = Math.max(1, rawW / Math.max(1, lineH * 0.72));
     const strokesPerChar = mCount / estChars;
     // CJK glyphs have significantly more subpaths per character than Latin/digits
     const inkRatio = strokesPerChar >= 2.2 ? 0.86 : 0.74;
-    const rawSize = box.height / inkRatio;
+    const rawSize = lineH / inkRatio;
     const scale = [10, 11, 12, 13, 14, 15, 16, 18, 20, 22, 24, 28, 32, 36];
     let best = scale[0];
     let bestDiff = Infinity;

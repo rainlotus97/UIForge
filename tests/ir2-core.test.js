@@ -1076,3 +1076,60 @@ test('StyleParser parses blur-before-offset, feFlood, innerShadow, and ignores S
   const crAsym = StyleParser.parseCornerRadius(topRoundedPath, { x: 0, y: 0, width: 200, height: 260 });
   assert.deepEqual(crAsym, { topLeft: 24, topRight: 24, bottomRight: 0, bottomLeft: 0 });
 });
+
+test('Multi-line wrapped outlined text fits single-line fontSize without inflation and handles malformed inputs safely', () => {
+  // 1) 2-line wrapped paragraph WITHOUT newline characters in OCR/VLM text
+  const paragraph = 'App将立即重启并返回登录页，重启期间页面不可操作。本机保存的网关连接、显示设置与报警历史不会被清除。';
+  const measureCjk = (fs, _fw, str) => ({
+    actualBoundingBoxAscent: fs * 0.85,
+    actualBoundingBoxDescent: fs * 0.15,
+    actualBoundingBoxLeft: 0,
+    actualBoundingBoxRight: String(str).length * fs * 0.96,
+    width: String(str).length * fs * 0.96
+  });
+  const fitTwoLine = VlmBridge.fitTextMetricsSync(
+    measureCjk,
+    paragraph,
+    { width: 380, height: 34 },
+    null,
+    null
+  );
+  assert.ok(fitTwoLine.fontSize >= 12 && fitTwoLine.fontSize <= 16, `Expected ~14px, got ${fitTwoLine.fontSize}`);
+  assert.ok(fitTwoLine.lineHeight.value >= 15 && fitTwoLine.lineHeight.value <= 24, `Expected reasonable lineHeight, got ${fitTwoLine.lineHeight.value}`);
+
+  // 2) 3-line wrapped paragraph WITHOUT newline characters
+  const longPara = paragraph + '请确认是否继续执行当前重启操作。';
+  const fitThreeLine = VlmBridge.fitTextMetricsSync(
+    measureCjk,
+    longPara,
+    { width: 320, height: 54 },
+    null,
+    null
+  );
+  assert.ok(fitThreeLine.fontSize >= 12 && fitThreeLine.fontSize <= 16, `Expected ~14px for 3-line, got ${fitThreeLine.fontSize}`);
+
+  // 3) Defensive exception-safety on malformed / throwing inputs
+  assert.doesNotThrow(() => {
+    const r1 = VlmBridge.fitTextMetricsSync(null, null, null);
+    assert.ok(Number.isFinite(r1.fontSize) && r1.fontSize >= 8);
+    const r2 = VlmBridge.fitTextMetricsSync(() => { throw new Error('boom'); }, 'test', { width: 0, height: -5 });
+    assert.ok(Number.isFinite(r2.fontSize) && r2.fontSize >= 8);
+  });
+
+  // 4) L1Extractor.estimateOutlinedFontSize detects multi-line subpath bands in outlined <path>
+  // Two horizontal lines of glyphs: line 1 at y=[2..14], line 2 at y=[22..34], total box height = 34
+  const line1 = Array.from({ length: 12 }, (_, idx) => {
+    const x = idx * 24;
+    return `M${x} 2H${x + 12}V14H${x}ZM${x + 2} 5H${x + 10}V11H${x + 2}Z`;
+  }).join('');
+  const line2 = Array.from({ length: 10 }, (_, idx) => {
+    const x = idx * 24;
+    return `M${x} 22H${x + 12}V34H${x}ZM${x + 2} 25H${x + 10}V31H${x + 2}Z`;
+  }).join('');
+  const estMulti = L1Extractor.estimateOutlinedFontSize({ x: 0, y: 2, width: 300, height: 32 }, line1 + line2);
+  assert.ok(estMulti >= 12 && estMulti <= 16, `Expected ~14px for 2-line path, got ${estMulti}`);
+
+  // Malformed inputs to estimateOutlinedFontSize must not throw
+  assert.equal(L1Extractor.estimateOutlinedFontSize(null, null), 14);
+  assert.doesNotThrow(() => L1Extractor.estimateOutlinedFontSize({ width: 100, height: 14 }, 'M10 10 L bad NaN'));
+});
