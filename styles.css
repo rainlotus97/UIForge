@@ -139,21 +139,22 @@ button.mini {
 .workspace {
   flex: 1 1 auto;
   min-height: 0;
+  min-width: 0;
   display: grid;
-  grid-template-columns: 300px minmax(460px, 1.35fr) 1fr;
+  grid-template-columns: 300px minmax(0, 1.35fr) minmax(0, 1fr);
   gap: 10px;
 }
 
 .workspace.left-collapsed {
-  grid-template-columns: 36px minmax(460px, 1.35fr) 1fr;
+  grid-template-columns: 36px minmax(0, 1.35fr) minmax(0, 1fr);
 }
 
 .workspace.right-collapsed {
-  grid-template-columns: 300px minmax(460px, 1.35fr) 36px;
+  grid-template-columns: 300px minmax(0, 1fr) 36px;
 }
 
 .workspace.left-collapsed.right-collapsed {
-  grid-template-columns: 36px 1fr 36px;
+  grid-template-columns: 36px minmax(0, 1fr) 36px;
 }
 
 .panel-inner {
@@ -190,6 +191,8 @@ button.mini {
   flex-direction: column;
   gap: 6px;
   min-height: 0;
+  min-width: 0;
+  overflow: hidden;
   background: #fff;
   border: 1px solid #d0d7de;
   border-radius: 8px;
@@ -388,7 +391,13 @@ textarea {
   display: flex;
   gap: 16px;
   align-items: flex-start;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
+}
+
+.side-by-side > div {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow-x: auto;
 }
 
 .sub-caption {

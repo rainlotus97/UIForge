@@ -799,16 +799,7 @@
   function saveDraft() {
     try {
       const payload = {
-        rawSvg: state.rawSvg || els.svgInput.value || '',
-        hydratedIrDoc: state.hydratedIrDoc || null,
-        itemName: els.inpItemName.value || '',
-        itemNotes: els.inpItemNotes.value || '',
-        targetBundleId: els.selTargetBundle.value || '__new__',
-        newReqTitle: els.inpNewReqTitle.value || '',
-        newReqLink: els.inpNewReqLink.value || '',
         exportLang: els.selExportLang.value || 'html',
-        activeEditingBundleId: state.activeEditingBundleId,
-        activeEditingItemId: state.activeEditingItemId,
         leftCollapsed: els.panelLeft.classList.contains('collapsed'),
         rightCollapsed: els.panelRight.classList.contains('collapsed')
       };
@@ -1205,7 +1196,7 @@
     await refreshRequirementsList();
   };
 
-  // Restore draft & saved requirements on startup
+  // Load saved requirements on startup; temporary unsaved canvas starts clean on refresh
   (async function initPersistence() {
     await refreshRequirementsList();
     try {
@@ -1215,33 +1206,6 @@
       if (draft.leftCollapsed) setPanelCollapsed('left', true);
       if (draft.rightCollapsed) setPanelCollapsed('right', true);
       if (draft.exportLang && els.selExportLang) els.selExportLang.value = draft.exportLang;
-      if (draft.itemName) els.inpItemName.value = draft.itemName;
-      if (draft.itemNotes) els.inpItemNotes.value = draft.itemNotes;
-      if (draft.newReqTitle) els.inpNewReqTitle.value = draft.newReqTitle;
-      if (draft.newReqLink) els.inpNewReqLink.value = draft.newReqLink;
-      if (draft.targetBundleId && state.mcpBundles.some(b => b.id === draft.targetBundleId)) {
-        els.selTargetBundle.value = draft.targetBundleId;
-        toggleNewReqInputs();
-      }
-      state.activeEditingBundleId = draft.activeEditingBundleId || null;
-      state.activeEditingItemId = draft.activeEditingItemId || null;
-      updateSaveButtonMode();
-      if (draft.rawSvg) {
-        state.rawSvg = draft.rawSvg;
-        els.svgInput.value = draft.rawSvg;
-        els.sandbox.innerHTML = draft.rawSvg;
-        const svgEl = els.sandbox.querySelector('svg');
-        if (svgEl) state.l1Scene = extractL1Scene(svgEl);
-        els.sandbox.innerHTML = '';
-      }
-      if (draft.hydratedIrDoc) {
-        state.hydratedIrDoc = draft.hydratedIrDoc;
-        if (state.l1Scene) renderOverlay(state.rawSvg, state.l1Scene.flatNodes);
-        recomputeAndRender();
-        setStatus('已自动恢复上次未重置的工作区草稿。');
-      } else if (draft.rawSvg) {
-        runPipeline();
-      }
     } catch (_) { }
   })();
 })(window.IR2);
