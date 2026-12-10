@@ -115,8 +115,26 @@ test('MCP stdio server responds to initialize, tools/list, and tools/call over J
 
   child.kill();
   assert.equal(responses[0].result.serverInfo.name, 'ui-forge');
-  assert.equal(responses[1].result.tools.length, 4);
+  assert.equal(responses[1].result.tools.length, 10);
   assert.match(responses[2].result.content[0].text, /系统重启与状态栏改版/);
+});
+
+test('MCP App ui:// resource and open_ui_forge / app_* tools follow SEP-1865 + Antigravity spec', () => {
+  const { processJsonRpcRequest } = require('../packages/mcp-server/index');
+  const initRes = processJsonRpcRequest({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-03-26' } });
+  assert.ok(initRes.result.capabilities.resources);
+
+  const listRes = processJsonRpcRequest({ jsonrpc: '2.0', id: 2, method: 'resources/list', params: {} });
+  const resItem = listRes.result.resources.find(r => r.uri === 'ui://ui-forge/workbench.html');
+  assert.ok(resItem);
+  assert.equal(resItem.mimeType, 'text/html;profile=mcp-app');
+
+  const readRes = processJsonRpcRequest({ jsonrpc: '2.0', id: 3, method: 'resources/read', params: { uri: 'ui://ui-forge/workbench.html' } });
+  assert.equal(readRes.result.contents[0].mimeType, 'text/html;profile=mcp-app');
+  assert.match(readRes.result.contents[0].text, /<!DOCTYPE html>/i);
+
+  const openRes = handleToolCall('open_ui_forge', {});
+  assert.ok(Array.isArray(openRes.structuredContent.bundles));
 });
 
 test('Store supports incremental saveItemToBundle, updateBundleMeta, readItemPayload, and SSE/HTTP MCP server', async () => {

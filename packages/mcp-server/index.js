@@ -1,6 +1,37 @@
 #!/usr/bin/env node
 const fs = require('fs');
+const path = require('path');
 const store = require('./store');
+
+const APP_RESOURCE_URI = 'ui://ui-forge/workbench.html';
+const APP_MIME_TYPE = 'text/html;profile=mcp-app';
+
+function loadAppHtml() {
+  const htmlPath = process.env.UI_FORGE_APP_HTML || path.join(__dirname, 'dist', 'ui-forge-app.html');
+  if (fs.existsSync(htmlPath)) {
+    return fs.readFileSync(htmlPath, 'utf8');
+  }
+  return '<!doctype html><html><body><p>UI Forge App bundle missing. Run npm run build:app.</p></body></html>';
+}
+
+function summarizeBundlesForApp(bundles) {
+  return (bundles || []).map(b => ({
+    id: b.id,
+    shortId: b.shortId,
+    title: b.title,
+    reqLink: b.reqLink || '',
+    notes: b.notes || '',
+    targetLang: b.targetLang || 'html',
+    status: b.status || 'pending',
+    items: (b.items || []).map(it => ({
+      id: it.id,
+      name: it.name,
+      notes: it.notes || '',
+      targetLang: it.targetLang || b.targetLang || 'html',
+      viewport: it.viewport || null
+    }))
+  }));
+}
 
 const SERVER_INFO = {
   name: 'ui-forge',
@@ -10,6 +41,88 @@ const SERVER_INFO = {
 const PROTOCOL_VERSION = '2024-11-05';
 
 const TOOLS = [
+  {
+    name: 'open_ui_forge',
+    title: 'UI Forge',
+    description: 'Open the interactive UI Forge requirement tree & component previewer inside Antigravity (inline, side pane, or full-page). All arguments are optional.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        query: {
+          type: 'string',
+          description: 'Optional requirement ID, shortId, or title keyword to preselect.'
+        }
+      }
+    },
+    _meta: {
+      ui: { resourceUri: APP_RESOURCE_URI },
+      'com.google.antigravity/ui': {
+        entrypoints: [
+          { type: 'aux_pane', title: 'UI Forge' },
+          { type: 'global', title: 'UI Forge' }
+        ]
+      }
+    }
+  },
+  {
+    name: 'app_list_bundles',
+    description: 'App-only tool: list summarized requirement bundles for UI Forge App.',
+    inputSchema: { type: 'object', properties: {} },
+    _meta: { ui: { visibility: ['app'] } }
+  },
+  {
+    name: 'app_get_item_detail',
+    description: 'App-only tool: retrieve component preview image, blueprint, and generated code for UI Forge App.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        bundleId: { type: 'string' },
+        itemId: { type: 'string' }
+      },
+      required: ['bundleId', 'itemId']
+    },
+    _meta: { ui: { visibility: ['app'] } }
+  },
+  {
+    name: 'app_update_bundle_meta',
+    description: 'App-only tool: persist requirement metadata edits from UI Forge App.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        bundleId: { type: 'string' },
+        title: { type: 'string' },
+        reqLink: { type: 'string' },
+        notes: { type: 'string' },
+        targetLang: { type: 'string' },
+        status: { type: 'string', enum: ['pending', 'in_progress', 'completed'] }
+      },
+      required: ['bundleId']
+    },
+    _meta: { ui: { visibility: ['app'] } }
+  },
+  {
+    name: 'app_delete_bundle',
+    description: 'App-only tool: delete a requirement bundle from UI Forge App.',
+    inputSchema: {
+      type: 'object',
+      properties: { bundleId: { type: 'string' } },
+      required: ['bundleId']
+    },
+    _meta: { ui: { visibility: ['app'] } }
+  },
+  {
+    name: 'app_remove_item',
+    description: 'App-only tool: remove a UI item from a requirement bundle.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        bundleId: { type: 'string' },
+        itemId: { type: 'string' }
+      },
+      required: ['bundleId', 'itemId']
+    },
+    _meta: { ui: { visibility: ['app'] } }
+  },
   {
     name: 'list_requirements',
     description: 'List all UI requirement bundles pushed from IR2 Workbench. Shows index (#1, #2), shortId, title, external requirement link, target language, status, and all included SVG/UI items with their names and notes.',
@@ -132,6 +245,89 @@ function formatItemSection(item, idx, langFilter) {
 }
 
 function handleToolCall(name, args = {}) {
+  if (name === 'open_ui_forge') {
+    const bundles = summarizeBundlesForApp(store.listBundles({ status: 'all' }));
+    const found = args.query ? store.findBundle(args.query) : null;
+    const selectedId = found ? found.id : (bundles[0]?.id || null);
+    const summaryText = bundles.length === 0
+      ? 'UI Forge 需求池当前为空。请在 Web 加工台 (http://127.0.0.1:4173) 保存 SVG 组件。'
+      : `UI Forge 共有 ${bundles.length} 个需求包：\n` + bundles.map((b, i) => `${i + 1}. [${b.shortId}] ${b.title} (${b.status}, ${b.items.length}个组件)`).join('\n');
+    return {
+      content: [{ type: 'text', text: summaryText }],
+      structuredContent: { bundles, selectedId }
+    };
+  }
+
+  if (name === 'app_list_bundles') {
+    const bundles = summarizeBundlesForApp(store.listBundles({ status: 'all' }));
+    return {
+      content: [{ type: 'text', text: `Loaded ${bundles.length} bundles` }],
+      structuredContent: { bundles }
+    };
+  }
+
+  if (name === 'app_get_item_detail') {
+    const loaded = store.readItemPayload(args.bundleId, args.itemId);
+    if (!loaded) {
+      return { isError: true, content: [{ type: 'text', text: 'Item not found' }] };
+    }
+    const { item } = loaded;
+    let imageDataUrl = null;
+    if (item.imagePath && fs.existsSync(item.imagePath)) {
+      try {
+        imageDataUrl = 'data:image/png;base64,' + fs.readFileSync(item.imagePath).toString('base64');
+      } catch (_) { }
+    }
+    const blueprint = safeReadText(item.blueprintPath, 40000);
+    const codeFiles = {};
+    for (const [lang, cp] of Object.entries(item.codeFiles || {})) {
+      const code = safeReadText(cp, 40000);
+      if (code) codeFiles[lang] = code;
+    }
+    return {
+      content: [{ type: 'text', text: `Loaded ${item.name}` }],
+      structuredContent: {
+        item: {
+          id: item.id,
+          name: item.name,
+          notes: item.notes || '',
+          targetLang: item.targetLang || 'html',
+          viewport: item.viewport || null
+        },
+        imageDataUrl,
+        blueprint,
+        codeFiles
+      }
+    };
+  }
+
+  if (name === 'app_update_bundle_meta') {
+    const updated = store.updateBundleMeta(args.bundleId, args);
+    if (!updated) {
+      return { isError: true, content: [{ type: 'text', text: 'Bundle not found' }] };
+    }
+    return {
+      content: [{ type: 'text', text: `Updated ${updated.shortId}` }],
+      structuredContent: { bundle: summarizeBundlesForApp([updated])[0] }
+    };
+  }
+
+  if (name === 'app_delete_bundle') {
+    const ok = store.deleteBundle(args.bundleId);
+    return {
+      content: [{ type: 'text', text: ok ? 'Deleted' : 'Not found' }],
+      structuredContent: { ok }
+    };
+  }
+
+  if (name === 'app_remove_item') {
+    const updated = store.removeItemFromBundle(args.bundleId, args.itemId);
+    return {
+      content: [{ type: 'text', text: updated ? 'Removed' : 'Not found' }],
+      structuredContent: { bundle: updated ? summarizeBundlesForApp([updated])[0] : null }
+    };
+  }
+
   if (name === 'list_requirements') {
     const bundles = store.listBundles({ status: args.status || 'all' });
     if (bundles.length === 0) {
@@ -253,7 +449,7 @@ function processJsonRpcRequest(msg) {
       id,
       result: {
         protocolVersion: negotiatedVersion,
-        capabilities: { tools: {} },
+        capabilities: { tools: {}, resources: {} },
         serverInfo: SERVER_INFO,
         instructions: 'Use ui-forge to inspect and implement UI requirement bundles created in the UI Forge workbench. Call list_requirements to see available requirement IDs (e.g. R-xxxxxx), get_requirement_bundle to retrieve all decomposed UI components, blueprints, ground-truth PNGs, and external requirement links (reqLink), and update_requirement_status when implementation finishes.'
       }
@@ -266,6 +462,49 @@ function processJsonRpcRequest(msg) {
 
   if (method === 'tools/list') {
     return { jsonrpc: '2.0', id, result: { tools: TOOLS } };
+  }
+
+  if (method === 'resources/list') {
+    return {
+      jsonrpc: '2.0',
+      id,
+      result: {
+        resources: [
+          {
+            uri: APP_RESOURCE_URI,
+            name: 'UI Forge',
+            description: 'Interactive UI Forge requirement tree & component previewer',
+            mimeType: APP_MIME_TYPE,
+            _meta: { ui: { prefersBorder: false } }
+          }
+        ]
+      }
+    };
+  }
+
+  if (method === 'resources/read') {
+    const uri = params?.uri;
+    if (uri !== APP_RESOURCE_URI) {
+      return {
+        jsonrpc: '2.0',
+        id,
+        error: { code: -32602, message: `Unknown resource URI: ${uri}` }
+      };
+    }
+    return {
+      jsonrpc: '2.0',
+      id,
+      result: {
+        contents: [
+          {
+            uri: APP_RESOURCE_URI,
+            mimeType: APP_MIME_TYPE,
+            text: loadAppHtml(),
+            _meta: { ui: { prefersBorder: false } }
+          }
+        ]
+      }
+    };
   }
 
   if (method === 'tools/call') {

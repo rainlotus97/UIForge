@@ -1,0 +1,224 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>UI Forge</title>
+  <style>
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      height: 100%;
+      background: var(--color-background-primary, #ffffff);
+      color: var(--color-text-primary, #1f2328);
+      font-family: var(--font-sans, "PingFang SC", "HarmonyOS Sans SC", "Microsoft YaHei", system-ui, sans-serif);
+      font-size: 12px;
+      line-height: 1.45;
+    }
+    #app {
+      display: flex;
+      flex-direction: column;
+      height: 100%;
+      min-height: 380px;
+      padding: 8px 10px;
+      gap: 6px;
+    }
+    .topbar {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .topbar-left, .topbar-right {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .status-bar {
+      font-size: 11px;
+      color: var(--color-text-secondary, #57606a);
+      padding: 2px 0;
+    }
+    .layout {
+      flex: 1 1 auto;
+      min-height: 0;
+      display: grid;
+      grid-template-columns: minmax(220px, 0.95fr) 1.25fr;
+      gap: 8px;
+    }
+    @media (max-width: 640px) {
+      .layout { grid-template-columns: 1fr; }
+    }
+    .pane {
+      border: 1px solid var(--color-border-primary, #d0d7de);
+      border-radius: 6px;
+      background: var(--color-background-secondary, #f6f8fa);
+      padding: 8px;
+      overflow: auto;
+      min-height: 0;
+    }
+    button, select, input, textarea {
+      font-family: inherit;
+      font-size: 12px;
+      color: var(--color-text-primary, #1f2328);
+      background: var(--color-background-primary, #ffffff);
+      border: 1px solid var(--color-border-primary, #d0d7de);
+      border-radius: 5px;
+      padding: 4px 8px;
+    }
+    button { cursor: pointer; }
+    button:hover { background: var(--color-background-tertiary, #eaeef2); }
+    .btn-primary {
+      background: #0969da;
+      color: #ffffff;
+      border-color: #0969da;
+    }
+    .btn-primary:hover { background: #0860ca; }
+    .btn-danger {
+      color: var(--color-text-danger, #cf222e);
+    }
+    .btn-mini {
+      padding: 1px 5px;
+      font-size: 11px;
+    }
+    .muted {
+      font-size: 11px;
+      color: var(--color-text-secondary, #57606a);
+    }
+    .empty {
+      padding: 18px;
+      text-align: center;
+      color: var(--color-text-secondary, #57606a);
+    }
+    .tree-node {
+      background: var(--color-background-primary, #ffffff);
+      border: 1px solid var(--color-border-primary, #d0d7de);
+      border-radius: 6px;
+      margin-bottom: 6px;
+      overflow: hidden;
+    }
+    .tree-node.selected {
+      border-color: var(--color-ring-primary, #0969da);
+    }
+    .tree-parent {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 6px;
+      padding: 7px 8px;
+      cursor: pointer;
+    }
+    .parent-left, .parent-right {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      min-width: 0;
+    }
+    .parent-title {
+      font-weight: 600;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .short-id {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 11px;
+      padding: 1px 5px;
+      border-radius: 4px;
+      background: var(--color-background-info, #eef6ff);
+      color: var(--color-text-info, #0969da);
+    }
+    .pill {
+      font-size: 10.5px;
+      padding: 1px 6px;
+      border-radius: 10px;
+    }
+    .pill-pend { background: var(--color-background-warning, #fff8c5); color: var(--color-text-warning, #7d4e00); }
+    .pill-prog { background: var(--color-background-info, #eef6ff); color: var(--color-text-info, #0969da); }
+    .pill-done { background: var(--color-background-success, #dafbe1); color: var(--color-text-success, #116329); }
+    .tree-children {
+      border-top: 1px solid var(--color-border-secondary, #eaeef2);
+      padding: 4px 6px 4px 18px;
+    }
+    .tree-child {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 6px;
+      border-radius: 4px;
+      cursor: pointer;
+    }
+    .tree-child:hover { background: var(--color-background-secondary, #f6f8fa); }
+    .tree-child.active { background: var(--color-background-info, #eef6ff); }
+    .child-main { display: flex; flex-direction: column; min-width: 0; }
+    .child-title { font-weight: 500; }
+    .detail-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+      margin-bottom: 8px;
+    }
+    .detail-actions { display: flex; gap: 6px; flex-wrap: wrap; }
+    .form-grid {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .form-grid label {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      font-size: 11px;
+      color: var(--color-text-secondary, #57606a);
+    }
+    .form-row {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+    }
+    .form-actions { display: flex; gap: 6px; margin-top: 2px; }
+    .preview-card {
+      margin-top: 10px;
+      padding-top: 8px;
+      border-top: 1px solid var(--color-border-primary, #d0d7de);
+    }
+    .preview-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 6px;
+      margin-bottom: 6px;
+    }
+    .img-wrap {
+      background: repeating-conic-gradient(#80808018 0% 25%, transparent 0% 50%) 50% / 14px 14px;
+      border: 1px solid var(--color-border-primary, #d0d7de);
+      border-radius: 6px;
+      padding: 8px;
+      text-align: center;
+      margin-bottom: 6px;
+    }
+    .img-wrap img { max-width: 100%; max-height: 220px; object-fit: contain; }
+    .code-block { margin-top: 6px; }
+    .code-block summary { cursor: pointer; font-weight: 500; }
+    .code-block pre {
+      margin: 4px 0 0;
+      padding: 6px;
+      border-radius: 5px;
+      background: var(--color-background-primary, #ffffff);
+      border: 1px solid var(--color-border-primary, #d0d7de);
+      overflow: auto;
+      max-height: 180px;
+      font-size: 11px;
+    }
+  </style>
+</head>
+<body>
+  <div id="app">Loading UI Forge...</div>
+  <script type="module">/*__BUNDLE__*/</script>
+</body>
+</html>

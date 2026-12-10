@@ -4,11 +4,14 @@
   "description": "IR2 Cross-Platform UI Node Tree Engine, Emitters (HTML/ArkUI), and Closed-Loop Verifier",
   "private": true,
   "scripts": {
-    "dev": "node scripts/serve.js",
+    "dev": "node --watch scripts/serve.js",
+    "build:app": "node scripts/build-mcp-app.js",
     "test": "node --test tests/*.test.js",
     "verify:web": "node packages/verifier/run-web-verify.js"
   },
   "devDependencies": {
+    "@modelcontextprotocol/ext-apps": "^2.0.4",
+    "esbuild": "^0.28.2",
     "playwright-core": "^1.65.2"
   },
   "dependencies": {
