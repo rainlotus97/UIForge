@@ -22,7 +22,7 @@
   const ICON_NAME_RE = /^(ic|icon|logo|arrow|chevron|close|badge_icon|glyph)/i;
   const INTERACTIVE_OR_CONTAINER_RE = /^(switch|toggle|btn|button|badge|pill|card|section|trigger|profile|header|row|col|grid)/i;
 
-  function extractSubpathBands(d) {
+  function extractSubpathBoxes(d) {
     if (typeof d !== 'string' || !d) return [];
     const tokens = d.match(/[MLHVCSQTAZmlhvcsqtaz]|[-+]?(?:\d*\.\d+|\d+\.?)(?:[eE][-+]?\d+)?/g);
     if (!tokens || tokens.length < 3) return [];
@@ -113,6 +113,11 @@
       }
     }
     flushBox();
+    return subBoxes;
+  }
+
+  function extractSubpathBands(d) {
+    const subBoxes = extractSubpathBoxes(d);
     if (subBoxes.length < 2) return [];
 
     // Merge overlapping Y-intervals to identify horizontal text lines
@@ -536,7 +541,31 @@
     const mCount = (d.match(/[Mm]/g) || []).length;
     const hasQ = /[Qq]/.test(d);
     const aspect = box.width / Math.max(1, box.height);
-    return mCount >= 3 && (hasQ || aspect >= 1.6);
+    if (mCount < 3 || (!hasQ && aspect < 1.6)) return false;
+
+    // Exclude compact badge/circle icons (e.g. warning "!" or close "x" inside a circle/rect)
+    if (aspect < 1.45 && mCount <= 5) {
+      const subBoxes = extractSubpathBoxes(d);
+      if (subBoxes.length >= 2) {
+        let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+        for (const sb of subBoxes) {
+          if (sb.minX < minX) minX = sb.minX;
+          if (sb.minY < minY) minY = sb.minY;
+          if (sb.maxX > maxX) maxX = sb.maxX;
+          if (sb.maxY > maxY) maxY = sb.maxY;
+        }
+        const totalW = Math.max(1, maxX - minX);
+        const totalH = Math.max(1, maxY - minY);
+        const outer = subBoxes.find(sb => (sb.maxX - sb.minX) >= totalW * 0.85 && (sb.maxY - sb.minY) >= totalH * 0.85);
+        if (outer && subBoxes.every(sb => sb === outer || (
+          sb.minX >= outer.minX - 1 && sb.maxX <= outer.maxX + 1 &&
+          sb.minY >= outer.minY - 1 && sb.maxY <= outer.maxY + 1
+        ))) {
+          return false;
+        }
+      }
+    }
+    return true;
   }
 
   function expandUseElements(rootSvg) {

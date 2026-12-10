@@ -112,6 +112,7 @@
     } else if (isProportionalScale) {
       lines.push(`  @StorageProp('windowWidthVp') windowWidthVp: number = ${initVpW};`);
       lines.push('');
+      lines.push('  // Embedded component note: if mounting inside a host container with existing uiScale, strip this root designScale wrapper and inherit host scaling.');
       lines.push('  private get designScale(): number {');
       lines.push(`    const ratio = this.windowWidthVp / ${designW};`);
       lines.push('    return Math.max(0.5, Math.min(2.0, ratio));');
@@ -207,8 +208,15 @@
       }
 
       if (Array.isArray(st.shadows) && st.shadows.length > 0) {
-        const sh = st.shadows[0];
-        mods.push(`.shadow({ radius: ${sh.blur}, color: ${arkColor(sh.color?.value)}, offsetX: ${sh.x}, offsetY: ${sh.y} })`);
+        const outerSh = st.shadows.find(s => s.type !== 'inner');
+        if (outerSh) {
+          mods.push(`.shadow({ radius: ${outerSh.blur}, color: ${arkColor(outerSh.color?.value)}, offsetX: ${outerSh.x}, offsetY: ${outerSh.y} })`);
+        }
+        const innerSh = st.shadows.find(s => s.type === 'inner');
+        if (innerSh) {
+          if (!L.clipsContent) mods.push('.clip(true)');
+          mods.push(`/* [IR2 innerShadow] color=${innerSh.color?.value || '#1A75FF'}, blur=${innerSh.blur}, offset=(${innerSh.x},${innerSh.y}): ArkUI .shadow() is outer-only; simulate inset glow via Stack + .clip(true) + edge linearGradient */`);
+        }
       }
 
       if (Array.isArray(st.backdropFilters) && st.backdropFilters.length > 0) {

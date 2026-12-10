@@ -227,3 +227,80 @@ test('Store supports incremental saveItemToBundle, updateBundleMeta, readItemPay
     srv.close();
   }
 });
+
+test('ArkUI innerShadow, heterogeneous repeater guard, badge icon guard, and MCP summary mode', () => {
+  const ArkUiEmitter = require('../packages/emitters/arkui-emitter');
+  const LayoutNormalizer = require('../packages/ir2-core/layout-normalizer');
+  const L1Extractor = require('../packages/ir2-core/l1-extractor');
+
+  // 1) ArkUI must NOT emit .shadow() for inner shadow
+  const irInner = {
+    meta: { schemaVersion: '2.2.0', viewport: { width: 320, height: 120 } },
+    assets: {},
+    root: {
+      id: 'row_btns',
+      type: 'Row',
+      layout: { boundingBox: { x: 0, y: 0, width: 320, height: 60 }, gap: 12 },
+      children: [
+        {
+          id: 'btn_reboot',
+          type: 'Box',
+          layout: { boundingBox: { x: 0, y: 0, width: 100, height: 40 } },
+          style: { fills: [{ type: 'solid', color: { value: '#2F3340' } }] },
+          children: [{ id: 't1', type: 'Text', layout: { boundingBox: { x: 20, y: 10, width: 60, height: 20 } }, text: { content: '重启', style: { fontSize: 14, fill: { type: 'solid', color: { value: '#FFFFFF' } } } } }]
+        },
+        {
+          id: 'btn_cancel',
+          type: 'Box',
+          layout: { boundingBox: { x: 112, y: 0, width: 100, height: 40 } },
+          style: {
+            fills: [{ type: 'solid', color: { value: '#152544' } }],
+            shadows: [{ type: 'inner', x: -10, y: -11, blur: 16, color: { value: 'rgba(26, 117, 255, 0.5)' } }]
+          },
+          children: [{ id: 't2', type: 'Text', layout: { boundingBox: { x: 132, y: 10, width: 60, height: 20 } }, text: { content: '取消', style: { fontSize: 14, fill: { type: 'solid', color: { value: '#FFFFFF' } } } } }]
+        }
+      ]
+    }
+  };
+
+  // 2) Heterogeneous buttons must NOT be folded into a repeater
+  const repeaters = LayoutNormalizer.foldRepeatedSubtrees(irInner.root);
+  assert.equal(repeaters.length, 0);
+
+  // 3) ArkUI code must not use outer .shadow() for inner shadow
+  const ets = ArkUiEmitter.emitArkUI(irInner, { scaleMode: 'proportional' });
+  assert.doesNotMatch(ets, /^\s*\.shadow\(/m);
+  assert.match(ets, /\[IR2 innerShadow\]/);
+  assert.match(ets, /\.clip\(true\)/);
+
+  // 4) Circular warning "!" icon (outer circle + inner bar + inner dot) must NOT be treated as outlined text
+  const warnIconD = 'M16 0 C24.8 0 32 7.2 32 16 C32 24.8 24.8 32 16 32 C7.2 32 0 24.8 0 16 C0 7.2 7.2 0 16 0 Z M14.5 7 H17.5 V19 H14.5 Z M14.5 22 H17.5 V25 H14.5 Z';
+  assert.equal(L1Extractor.isOutlinedTextPath(warnIconD, { width: 32, height: 32 }), false);
+
+  // 5) MCP summary mode omits full blueprint/code while preserving semantic intent (texts + innerShadow caveat)
+  const saved = store.saveBundle({
+    title: '弹窗测试',
+    targetLang: 'arkui',
+    items: [{
+      id: 'modal_1',
+      name: '二次确认弹窗',
+      targetLang: 'arkui',
+      blueprintJson: {
+        tree: {
+          id: 'root',
+          type: 'Column',
+          children: [
+            { id: 't_title', type: 'Text', text: { content: '重启App', style: { fontSize: 18, fontWeight: 600 } } },
+            { id: 'btn_c', type: 'Box', style: { shadows: [{ type: 'inner', x: -10, y: -11, blur: 16, color: { value: 'rgba(26,117,255,0.5)' } }] } }
+          ]
+        }
+      },
+      code: { arkui: ets }
+    }]
+  });
+  const summaryRes = handleToolCall('get_requirement_bundle', { query: saved.shortId, detail_level: 'summary' });
+  const summaryTxt = summaryRes.content[0].text;
+  assert.match(summaryTxt, /重启App/);
+  assert.match(summaryTxt, /inner 内阴影/);
+  assert.doesNotMatch(summaryTxt, /struct Ir2Component/);
+});

@@ -155,6 +155,11 @@ const TOOLS = [
         mark_in_progress: {
           type: 'boolean',
           description: 'Whether to mark this bundle as in_progress upon retrieval. Defaults to false.'
+        },
+        detail_level: {
+          type: 'string',
+          enum: ['full', 'blueprint_only', 'summary'],
+          description: 'Token optimization level: "full" (default, minified blueprint + code), "blueprint_only" (no code), or "summary" (semantic intent + paths only; fetch individual code via get_ui_item).'
         }
       }
     }
@@ -212,7 +217,30 @@ function safeReadText(filePath, maxChars = 60000) {
   }
 }
 
-function formatItemSection(item, idx, langFilter) {
+function extractSemanticIntent(bpObj) {
+  const texts = [];
+  const caveats = new Set();
+  const walk = (node) => {
+    if (!node || typeof node !== 'object') return;
+    if (node.type === 'Text' && node.text?.content) {
+      const fs = node.text.style?.fontSize;
+      const fw = node.text.style?.fontWeight;
+      texts.push(`${node.text.content}${fs ? ` (${fs}px/${fw || 400})` : ''}`);
+      if (String(node.text.content).includes('[待回填文本')) {
+        caveats.add('包含未识别的转曲文本/图标占位符，可核对视觉图或 SVG 资产');
+      }
+    }
+    const shadows = node.style?.shadows;
+    if (Array.isArray(shadows) && shadows.some(s => s.type === 'inner')) {
+      caveats.add('含 inner 内阴影/内发光（ArkUI .shadow() 仅支持外投影，请用 Stack + .clip(true) + 边缘渐变模拟）');
+    }
+    if (Array.isArray(node.children)) node.children.forEach(walk);
+  };
+  walk(bpObj?.tree || bpObj?.root || bpObj);
+  return { texts, caveats: Array.from(caveats) };
+}
+
+function formatItemSection(item, idx, langFilter, detailLevel = 'full') {
   const lines = [];
   lines.push(`### 组件 ${idx + 1}: ${item.name} (\`${item.id}\`)`);
   if (item.notes) lines.push(`- **组件备注 / 交互说明**: ${item.notes}`);
@@ -221,10 +249,34 @@ function formatItemSection(item, idx, langFilter) {
   if (item.assetsDir) lines.push(`- **SVG 图标资产目录**: \`${item.assetsDir}\``);
   if (item.irPath) lines.push(`- **完整 IR2 JSON**: \`${item.irPath}\``);
 
-  const bp = safeReadText(item.blueprintPath, 24000);
-  if (bp) {
+  const bpRaw = safeReadText(item.blueprintPath, 30000);
+  let bpMinified = bpRaw;
+  if (bpRaw) {
+    try {
+      const bpObj = JSON.parse(bpRaw);
+      bpMinified = JSON.stringify(bpObj);
+      const intent = extractSemanticIntent(bpObj);
+      if (intent.texts.length > 0) {
+        lines.push(`- **文案清单**: ${intent.texts.join(' ｜ ')}`);
+      }
+      if (intent.caveats.length > 0) {
+        lines.push(`- **实现注意**: ${intent.caveats.join('；')}`);
+      }
+    } catch (_) { }
+  }
+
+  if (detailLevel === 'summary') {
+    lines.push(`- **按需拉取**: 需要完整蓝图或代码时调用 \`get_ui_item(query="${item.name}")\``);
+    return lines.join('\n');
+  }
+
+  if (bpMinified) {
     lines.push('\n#### IR2 轻量结构蓝图 (`blueprint-ir2-lite.json`)');
-    lines.push('```json\n' + bp + '\n```');
+    lines.push('```json\n' + bpMinified + '\n```');
+  }
+
+  if (detailLevel === 'blueprint_only') {
+    return lines.join('\n');
   }
 
   const effectiveLang = langFilter && langFilter !== 'all' ? langFilter : item.targetLang;
@@ -380,14 +432,15 @@ function handleToolCall(name, args = {}) {
       ''
     ].filter(v => v !== null).join('\n');
 
-    const itemSections = (bundle.items || []).map((it, idx) => formatItemSection(it, idx, langFilter)).join('\n\n---\n\n');
+    const detailLevel = args.detail_level || 'full';
+    const itemSections = (bundle.items || []).map((it, idx) => formatItemSection(it, idx, langFilter, detailLevel)).join('\n\n---\n\n');
     const footer = [
       '',
       '---',
       '## 🤖 Agent 自动拆解与实现指引',
-      '1. 结合上方「外部需求链接/说明」与每个组件的「名称、备注、IR2 蓝图」理解业务关系与交互边界；',
-      '2. 将多个 UI 组件按职责拆分为独立模块/组件文件，复用设计 Token 与布局约束；',
-      '3. 如需核对视觉细节，可直接读取各组件的 `视觉真值图 (PNG)`；',
+      '1. 结合上方「外部需求链接/说明」与每个组件的「名称、备注、文案清单、IR2 蓝图」理解业务关系与交互边界；',
+      '2. 若组件嵌入到现有宿主工程（已有全局 `uiScale` / 缩放体系），请剥离生成代码外层的独立 `designScale` / `@Entry` 壳，直接复用宿主缩放体系；',
+      '3. 视觉真值图 (PNG) 仅作可选核对，核心结构与文案/风格约束已包含在语义摘要与蓝图中；',
       `4. 全部实现并验证通过后，可调用 \`update_requirement_status\` 将 \`${bundle.shortId}\` 标记为 \`completed\`。`
     ].join('\n');
 

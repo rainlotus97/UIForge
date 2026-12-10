@@ -368,13 +368,34 @@
     return { baseUnit, diagnostics };
   }
 
+  function getVisualStyleKey(node) {
+    if (!node) return '';
+    const st = node.style || {};
+    const parts = [];
+    if (Array.isArray(st.fills) && st.fills.length > 0) {
+      parts.push('f:' + st.fills.map(f => f.type === 'solid' ? (f.color?.value || '') : (f.type + ':' + (f.stops || []).map(s => s.color?.value || '').join(','))).join('+'));
+    }
+    if (Array.isArray(st.borders) && st.borders.length > 0) {
+      parts.push('b:' + st.borders.map(b => `${b.width || 1}:${b.color?.value || ''}`).join('+'));
+    }
+    if (Array.isArray(st.shadows) && st.shadows.length > 0) {
+      parts.push('s:' + st.shadows.map(s => `${s.type || 'outer'}:${s.color?.value || ''}`).join('+'));
+    }
+    if (node.type === 'Text' && node.text?.style) {
+      const ts = node.text.style;
+      parts.push(`t:${ts.fontSize || ''}:${ts.fill?.color?.value || ''}`);
+    }
+    return parts.length > 0 ? `[${parts.join('|')}]` : '';
+  }
+
   function getSubtreeSignature(node) {
     if (!node) return '';
+    const vKey = getVisualStyleKey(node);
     if (!Array.isArray(node.children) || node.children.length === 0) {
-      return node.type;
+      return `${node.type}${vKey}`;
     }
     const childSigs = node.children.map(getSubtreeSignature).join(',');
-    return `${node.type}(${childSigs})`;
+    return `${node.type}${vKey}(${childSigs})`;
   }
 
   function collectLeafFields(node, prefix = '') {
