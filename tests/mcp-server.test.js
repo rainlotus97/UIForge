@@ -115,8 +115,31 @@ test('MCP stdio server responds to initialize, tools/list, and tools/call over J
 
   child.kill();
   assert.equal(responses[0].result.serverInfo.name, 'ui-forge');
-  assert.equal(responses[1].result.tools.length, 10);
+  const exportedNames = responses[1].result.tools.map(tool => tool.name);
+  assert.ok(exportedNames.includes('list_requirements'));
+  assert.ok(exportedNames.includes('export_component_snapshot'));
+  assert.ok(exportedNames.includes('read_component_artifact'));
   assert.match(responses[2].result.content[0].text, /系统重启与状态栏改版/);
+});
+
+test('component snapshots retain old bytes when UI Forge source is edited', () => {
+  const source = '<svg viewBox="0 0 10 10"><rect width="10" height="10"/></svg>';
+  const item = {
+    id: 'immutable_card', name: 'Card', rawSvg: source,
+    irJson: { root: { id: 'card' }, componentContract: { props: [], callbacks: [] } },
+    blueprintJson: { tree: { id: 'card' } }, viewport: { width: 10, height: 10 }
+  };
+  const saved = store.saveBundle({ title: 'Snapshot', items: [item] });
+  const query = { bundleId: saved.id, itemId: item.id };
+  const exportTool = () => handleToolCall('export_component_snapshot', query).structuredContent;
+  const before = exportTool();
+  assert.equal(exportTool().ref.sha256, before.ref.sha256);
+  assert.equal(before.manifest.checks.find(check => check.check === 'component-runtime').status, 'NOT_RUN');
+  assert.equal(before.manifest.checks.find(check => check.check === 'component-schema').status, 'FAIL');
+  store.saveItemToBundle(saved.id, { ...item, rawSvg: source.replace('rect', 'path') });
+  assert.notEqual(exportTool().ref.sha256, before.ref.sha256);
+  const chunk = handleToolCall('read_component_artifact', { sha256: before.manifest.files.svg.sha256 }).structuredContent;
+  assert.equal(Buffer.from(chunk.base64, 'base64').toString('utf8'), source);
 });
 
 test('MCP App ui:// resource and open_ui_forge / app_* tools follow SEP-1865 + Antigravity spec', () => {

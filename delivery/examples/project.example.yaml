@@ -1,0 +1,36 @@
+project: alarm-settings
+platform: arkui
+profile: delivery
+repo: /path/to/business-repository
+target: integration
+stages:
+  requirements: http://127.0.0.1:4181/mcp
+  ui: http://127.0.0.1:4173/mcp
+  implement: http://127.0.0.1:4182/mcp
+  test: http://127.0.0.1:4183/mcp
+  review: http://127.0.0.1:4184/mcp
+  publish: http://127.0.0.1:4185/mcp
+requiredChecks: [build, functional, qa, review]
+reviewNeeds: [build, functional, qa]
+defaultAgent: codex
+qaAgent: claude
+reviewAgent: codex
+agents:
+  codex: { provider: codex }
+  claude: { provider: claude }
+arkui:
+  device: replace-with-configured-hdc-target
+  bundle: com.example.alarmsettings
+  ability: EntryAbility
+  build: [node, test/build-hap.cjs]
+  hap: entry/build/default/outputs/default/entry-default-signed.hap
+checks:
+  build: { mode: arkui, installOnly: true }
+  functional:
+    mode: arkui
+    command: [node, test/arkui-cases.cjs, '{device}', '{output}']
+    report: cases.json
+github:
+  repository: example/alarm-settings
+  target: integration
+  remote: origin

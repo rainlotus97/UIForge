@@ -2,6 +2,7 @@
 const fs = require('fs');
 const path = require('path');
 const store = require('./store');
+const { exportComponent, readComponentArtifact } = require('./component-snapshot');
 
 const APP_RESOURCE_URI = 'ui://ui-forge/workbench.html';
 const APP_MIME_TYPE = 'text/html;profile=mcp-app';
@@ -41,6 +42,16 @@ const SERVER_INFO = {
 const PROTOCOL_VERSION = '2024-11-05';
 
 const TOOLS = [
+  {
+    name: 'export_component_snapshot',
+    description: 'Freeze the currently selected saved component and return an immutable manifest with separate artifact references.',
+    inputSchema: { type: 'object', properties: { bundleId: { type: 'string' }, itemId: { type: 'string' } }, required: ['bundleId', 'itemId'] }
+  },
+  {
+    name: 'read_component_artifact',
+    description: 'Read a chunk of an exported component artifact by SHA-256.',
+    inputSchema: { type: 'object', properties: { sha256: { type: 'string' }, offset: { type: 'integer' }, length: { type: 'integer' } }, required: ['sha256'] }
+  },
   {
     name: 'open_ui_forge',
     title: 'UI Forge',
@@ -297,6 +308,17 @@ function formatItemSection(item, idx, langFilter, detailLevel = 'full') {
 }
 
 function handleToolCall(name, args = {}) {
+  if (name === 'export_component_snapshot' || name === 'read_component_artifact') {
+    try {
+      const data = name === 'export_component_snapshot' ? exportComponent(args) : readComponentArtifact(args);
+      return {
+        content: [{ type: 'text', text: JSON.stringify(data) }],
+        structuredContent: data
+      };
+    } catch (error) {
+      return { isError: true, content: [{ type: 'text', text: error.message }] };
+    }
+  }
   if (name === 'open_ui_forge') {
     const bundles = summarizeBundlesForApp(store.listBundles({ status: 'all' }));
     const found = args.query ? store.findBundle(args.query) : null;

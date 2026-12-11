@@ -5,6 +5,7 @@
   "private": true,
   "scripts": {
     "dev": "node --watch scripts/serve.js",
+    "delivery:demo": "node delivery/examples/run-demo.cjs",
     "build:app": "node scripts/build-mcp-app.js",
     "test": "node --test tests/*.test.js",
     "verify:web": "node packages/verifier/run-web-verify.js"
@@ -15,6 +16,7 @@
     "playwright-core": "^1.65.2"
   },
   "dependencies": {
-    "@gutenye/ocr-browser": "^1.4.9"
+    "@gutenye/ocr-browser": "^1.4.9",
+    "yaml": "^2.9.1"
   }
 }

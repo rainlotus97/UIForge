@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>交付工作台</title>
+  <link rel="stylesheet" href="/panel.css">
+  <script src="/panel.js" defer></script>
+</head>
+<body>
+  <header class="bar">
+    <a class="brand" href="/">交付工作台</a>
+    <div id="project" class="muted"></div>
+    <span id="connection" aria-live="polite"></span>
+  </header>
+  <main>
+    <aside>
+      <div class="section-head"><h2>运行</h2><button id="draft-toggle" class="small">需求草案</button></div>
+      <div id="runs" class="run-list"></div>
+    </aside>
+    <section class="workspace">
+      <p id="error" role="alert" hidden></p>
+      <section id="draft-panel" hidden>
+        <div class="section-head"><h2>需求草案</h2><button id="draft-close">关闭</button></div>
+        <p class="muted">先审阅需求和用例，保存修改后校验，确认这一版再执行。</p>
+        <form id="draft-form">
+          <label>草案 ID <input id="draft-id" autocomplete="off"></label>
+          <button type="button" id="draft-load">载入</button>
+          <button type="button" id="draft-history" hidden>查看上一版</button>
+          <div id="draft-summary" aria-live="polite"></div>
+          <div id="draft-prior"></div>
+          <details id="draft-editor" open>
+            <summary>查看或编辑需求工件</summary>
+            <label class="editor-label">需求工件 <textarea id="draft-json" rows="14" spellcheck="false"></textarea></label>
+          </details>
+          <label id="candidate-field" hidden>候选提交 <input id="candidate" placeholder="候选验收模式使用完整 SHA"></label>
+          <div class="actions">
+            <button type="submit">保存草案</button>
+            <button type="button" id="draft-validate">校验并预览</button>
+            <button type="button" id="draft-start" class="primary" disabled>确认并执行</button>
+          </div>
+          <p id="draft-info" aria-live="polite"></p>
+        </form>
+      </section>
+      <div id="detail"><p class="muted empty">选择一个运行以查看任务和证据。</p></div>
+    </section>
+  </main>
+</body>
+</html>
